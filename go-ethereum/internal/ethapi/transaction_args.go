@@ -70,6 +70,16 @@ type TransactionArgs struct {
 
 	// For SetCodeTxType
 	AuthorizationList []types.SetCodeAuthorization `json:"authorizationList"`
+
+	// For FrameTxType (EIP-8141). Presence of Frames selects the frame
+	// transaction type in ToTransaction, mirroring how AuthorizationList
+	// selects SetCodeTxType.
+	Frames               *[]types.Frame         `json:"frames,omitempty"`
+	Signatures           *[]types.TxSignature   `json:"signatures,omitempty"`
+	NonceKeys            []*hexutil.Big         `json:"nonceKeys,omitempty"`
+	NonceSeq             *hexutil.Uint64        `json:"nonceSeq,omitempty"`
+	Sender               *common.Address        `json:"sender,omitempty"`
+	RecentRootReferences *[]types.RecentRootRef `json:"recentRootReferences,omitempty"`
 }
 
 // from retrieves the transaction sender address.
@@ -108,18 +118,62 @@ func (args *TransactionArgs) setDefaults(ctx context.Context, b Backend, config 
 		return err
 	}
 
+	// EIP-8141 frame transactions: the sender is explicit, the nonce is a
+	// keyed (sender, seq) pair defaulting to the legacy account nonce, and
+	// the gas limit is derived from the frames (plus intrinsic costs), so
+	// the top-level to/value/data/gas rules of the other tx types do not
+	// apply.
+	if args.IsEIP8141() {
+		if args.Sender == nil {
+			args.Sender = args.From
+		}
+		if args.Sender == nil {
+			return errors.New(`missing "sender" (or "from") in frame transaction`)
+		}
+		if args.NonceKeys == nil {
+			args.NonceKeys = []*hexutil.Big{} // empty set selects the legacy account nonce
+		}
+		if len(args.NonceKeys) > types.MaxNonceKeys {
+			return fmt.Errorf("too many nonce keys in frame transaction (have=%d, max=%d)", len(args.NonceKeys), types.MaxNonceKeys)
+		}
+		if len(*args.Frames) == 0 {
+			return errors.New("frame transaction requires at least one frame")
+		}
+		if len(*args.Frames) > params.MaxFrames {
+			return fmt.Errorf("too many frames in transaction (have=%d, max=%d)", len(*args.Frames), params.MaxFrames)
+		}
+		// Top-level fee fields of the other tx types must not leak in.
+		if args.GasPrice != nil {
+			return errors.New("gasPrice is not valid for frame transactions, use maxFeePerGas/maxPriorityFeePerGas")
+		}
+		if args.To != nil {
+			return errors.New(`"to" is not valid for frame transactions; targets belong to individual frames`)
+		}
+		if args.Data != nil || args.Input != nil {
+			return errors.New(`"data"/"input" is not valid for frame transactions; calldata belongs to individual frames`)
+		}
+	} else if args.Data != nil && args.Input != nil && !bytes.Equal(*args.Data, *args.Input) {
+		return errors.New(`both "data" and "input" are set and not equal. Please use "input" to pass transaction call data`)
+	}
+
 	if args.Value == nil {
 		args.Value = new(hexutil.Big)
 	}
-	if args.Nonce == nil {
+	if args.Nonce == nil && !args.IsEIP8141() {
 		nonce, err := b.GetPoolNonce(ctx, args.from())
 		if err != nil {
 			return err
 		}
 		args.Nonce = (*hexutil.Uint64)(&nonce)
 	}
-	if args.Data != nil && args.Input != nil && !bytes.Equal(*args.Data, *args.Input) {
-		return errors.New(`both "data" and "input" are set and not equal. Please use "input" to pass transaction call data`)
+	if args.IsEIP8141() && args.NonceSeq == nil {
+		// The legacy-nonce default mirrors the plain nonce default above:
+		// next sequence of the sender's account nonce domain.
+		nonce, err := b.GetPoolNonce(ctx, *args.Sender)
+		if err != nil {
+			return err
+		}
+		args.NonceSeq = (*hexutil.Uint64)(&nonce)
 	}
 
 	// BlobTx fields
@@ -130,8 +184,9 @@ func (args *TransactionArgs) setDefaults(ctx context.Context, b Backend, config 
 		return fmt.Errorf("too many blobs in transaction (have=%d, max=%d)", len(args.BlobHashes), params.BlobTxMaxBlobs)
 	}
 
-	// create check
-	if args.To == nil {
+	// create check (frame transactions carry their own targets per frame and
+	// are exempt)
+	if args.To == nil && !args.IsEIP8141() {
 		if args.BlobHashes != nil {
 			return errors.New(`missing "to" in blob transaction`)
 		}
@@ -143,7 +198,7 @@ func (args *TransactionArgs) setDefaults(ctx context.Context, b Backend, config 
 		}
 	}
 
-	if args.Gas == nil {
+	if args.Gas == nil && !args.IsEIP8141() {
 		// These fields are immutable during the estimation, safe to
 		// pass the pointer directly.
 		data := args.data()
@@ -512,6 +567,8 @@ func (args *TransactionArgs) ToMessage(baseFee *big.Int, skipNonceCheck bool) *c
 func (args *TransactionArgs) ToTransaction(defaultType int) *types.Transaction {
 	usedType := types.LegacyTxType
 	switch {
+	case args.Frames != nil || defaultType == types.FrameTxType:
+		usedType = types.FrameTxType
 	case args.AuthorizationList != nil || defaultType == types.SetCodeTxType:
 		usedType = types.SetCodeTxType
 	case args.BlobHashes != nil || defaultType == types.BlobTxType:
@@ -522,11 +579,46 @@ func (args *TransactionArgs) ToTransaction(defaultType int) *types.Transaction {
 		usedType = types.AccessListTxType
 	}
 	// Make it possible to default to newer tx, but use legacy if gasprice is provided
-	if args.GasPrice != nil {
+	if args.GasPrice != nil && usedType != types.FrameTxType {
 		usedType = types.LegacyTxType
 	}
 	var data types.TxData
 	switch usedType {
+	case types.FrameTxType:
+		nonceKeys := make([]*uint256.Int, len(args.NonceKeys))
+		for i, key := range args.NonceKeys {
+			nonceKeys[i] = uint256.MustFromBig(key.ToInt())
+		}
+		var signatures []types.TxSignature
+		if args.Signatures != nil {
+			signatures = *args.Signatures
+		}
+		var refs []types.RecentRootRef
+		if args.RecentRootReferences != nil {
+			refs = *args.RecentRootReferences
+		}
+		blobFeeCap := new(uint256.Int)
+		if args.BlobFeeCap != nil {
+			blobFeeCap = uint256.MustFromBig(args.BlobFeeCap.ToInt())
+		}
+		sender := args.from()
+		if args.Sender != nil {
+			sender = *args.Sender
+		}
+		data = &types.FrameTx{
+			ChainID:        uint256.MustFromBig((*big.Int)(args.ChainID)),
+			NonceKeys:      nonceKeys,
+			NonceSeq:       uint64(*args.NonceSeq),
+			Sender:         sender,
+			Frames:         *args.Frames,
+			Signatures:     signatures,
+			GasTipCap:      uint256.MustFromBig((*big.Int)(args.MaxPriorityFeePerGas)),
+			GasFeeCap:      uint256.MustFromBig((*big.Int)(args.MaxFeePerGas)),
+			BlobFeeCap:     blobFeeCap,
+			BlobHashes:     args.BlobHashes,
+			RecentRootRefs: refs,
+		}
+
 	case types.SetCodeTxType:
 		al := types.AccessList{}
 		if args.AccessList != nil {
@@ -620,4 +712,10 @@ func (args *TransactionArgs) ToTransaction(defaultType int) *types.Transaction {
 // IsEIP4844 returns an indicator if the args contains EIP4844 fields.
 func (args *TransactionArgs) IsEIP4844() bool {
 	return args.BlobHashes != nil || args.BlobFeeCap != nil
+}
+
+// IsEIP8141 returns an indicator if the args contains EIP-8141 frame
+// transaction fields.
+func (args *TransactionArgs) IsEIP8141() bool {
+	return args.Frames != nil
 }

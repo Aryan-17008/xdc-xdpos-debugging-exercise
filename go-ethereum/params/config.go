@@ -2090,6 +2090,7 @@ type ChainConfig struct {
 	Eip1559Block        *big.Int `json:"eip1559Block,omitempty"`        // EIP-1559 fee market switch block (nil = same as LondonBlock); XDC mainnet: 98,800,200
 	CancunBlock         *big.Int `json:"cancunBlock,omitempty"`         // Cancun features switch block (nil = no fork, 0 = already on cancun); XDC mainnet: 98,802,000
 	PragueBlock         *big.Int `json:"pragueBlock,omitempty"`         // Prague features switch block (nil = no fork, block-number based for XDC); XDPoSChain v2.8.0 apothem: 83,600,000 (held disabled until #963 parity)
+	BogotaBlock         *big.Int `json:"bogotaBlock,omitempty"`         // Bogota/Hegota features switch block (nil = no fork, block-number based for XDC)
 	// XDC v2.8.0 (#963) per-network fork-block fields. nil = disabled. These
 	// supersede the disabled global sentinels (common.TIPUpgradeReward etc.).
 	TIPUpgradeRewardBlock  *big.Int `json:"tipUpgradeRewardBlock,omitempty"`  // Tiered (masternode/protector/observer) reward fork; XDPoSChain v2.8.0 apothem: 83,600,000 (held disabled)
@@ -2309,7 +2310,7 @@ func (v *V2) Config(round uint64) *V2Config {
 			return v.AllConfigs[idx]
 		}
 	}
-	return v.CurrentConfig
+	return nil
 }
 
 // UpdateConfig updates CurrentConfig to the config active at the given round.
@@ -2615,6 +2616,9 @@ func (c *ChainConfig) String() string {
 	if c.BogotaTime != nil {
 		result += fmt.Sprintf(", BogotaTime: %v", *c.BogotaTime)
 	}
+	if c.BogotaBlock != nil {
+		result += fmt.Sprintf(", BogotaBlock: %v", *c.BogotaBlock)
+	}
 	result += "}"
 	return result
 }
@@ -2849,6 +2853,14 @@ func (c *ChainConfig) IsCancunBlock(num *big.Int) bool {
 func (c *ChainConfig) IsPragueBlock(num *big.Int) bool {
 	if c.PragueBlock != nil {
 		return isBlockForked(c.PragueBlock, num)
+	}
+	return false
+}
+
+// IsBogotaBlock returns whether the Bogota/Hegota fork (block-number based) is active at num.
+func (c *ChainConfig) IsBogotaBlock(num *big.Int) bool {
+	if c.BogotaBlock != nil {
+		return isBlockForked(c.BogotaBlock, num)
 	}
 	return false
 }
@@ -3124,6 +3136,7 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "bpo5", timestamp: c.BPO5Time, optional: true},
 		{name: "amsterdam", timestamp: c.AmsterdamTime, optional: true},
 		{name: "bogota", timestamp: c.BogotaTime, optional: true},
+		{name: "bogotaBlock", block: c.BogotaBlock, optional: true},
 	} {
 		if lastFork.name != "" {
 			switch {
@@ -3297,6 +3310,9 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	}
 	if isForkTimestampIncompatible(c.BogotaTime, newcfg.BogotaTime, headTimestamp) {
 		return newTimestampCompatError("Bogota fork timestamp", c.BogotaTime, newcfg.BogotaTime)
+	}
+	if isForkBlockIncompatible(c.BogotaBlock, newcfg.BogotaBlock, headNumber) {
+		return newBlockCompatError("Bogota fork block", c.BogotaBlock, newcfg.BogotaBlock)
 	}
 	return nil
 }
@@ -3635,6 +3651,12 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		// timestamp-gated. nil PragueBlock => false => Prague stays off (#963).
 		isPrague = c.IsPragueBlock(num)
 	}
+	var isBogota bool
+	if c.IsXDC() {
+		isBogota = c.IsBogotaBlock(num)
+	} else {
+		isBogota = c.IsBogota(num, timestamp)
+	}
 	return Rules{
 		IsHomestead:      c.IsHomestead(num),
 		IsEIP150:         c.IsEIP150(num),
@@ -3658,7 +3680,7 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		IsAmsterdam:      isMerge && c.IsAmsterdam(num, timestamp),
 		IsVerkle:         isVerkle,
 		IsEIP4762:        isVerkle,
-		IsBogota:         isMerge && c.IsBogota(num, timestamp),
+		IsBogota:         isMerge && isBogota,
 		IsUBT:            false, // XDC never activates UBT; see the IsUBT stub below
 	}
 }

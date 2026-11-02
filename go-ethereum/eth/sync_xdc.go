@@ -530,8 +530,25 @@ func (s *xdcSyncer) loop() {
 				// the miner attempt a block; it does not change block contents) and
 				// cannot fire on a healthy chain — there the head advances every block
 				// (~2s) so the stall counter resets long before haltedTipStallTicks.
+				//
+				// #199b from-genesis cold start: the original `cur > 0` guard never
+				// fires at genesis (cur==0), and no other signal can either — a
+				// from-genesis network has headFresh expire before the first 30s
+				// heartbeat (genesis stamp age crosses headFreshnessSecs exactly at
+				// the first tick) and peerAtTip needs a peer advertising a block
+				// above genesis, which requires someone to have produced one — the
+				// producers are gated. So an all-modern network booted from genesis
+				// wedged itself permanently (observed 2026-10-31 on hegota-20118:
+				// 4 sealers, FULL_SYNC, head=0, no signal, forever). Relax to also
+				// fire at cur==0 when NO peer advertises anything above genesis
+				// (maxPeerHead==0): then there is provably nothing to download and
+				// the only way the chain advances is producers ungating. A joining
+				// node mid-history-sync always has peers advertising maxPeerHead >
+				// 0, and the 4-tick (~2 min) stall window means an actively-importing
+				// node resets the counter long before this can fire anyway.
 				const haltedTipStallTicks = 4
-				if phase == phaseFullSync && cur > 0 &&
+				if phase == phaseFullSync &&
+					(cur > 0 || maxPeerHead == 0) &&
 					s.handler.peers.len() > 0 && cur == s.lastFullSyncHead {
 					s.fullSyncStallTicks++
 					if s.fullSyncStallTicks >= haltedTipStallTicks {

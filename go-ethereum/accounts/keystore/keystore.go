@@ -278,8 +278,12 @@ func (ks *KeyStore) SignTx(a accounts.Account, tx *types.Transaction, chainID *b
 	if !found {
 		return nil, ErrLocked
 	}
-	// Depending on the presence of the chain ID, sign with 2718 or homestead
+	// Frame transactions (EIP-8141) carry their authorization in the
+	// transaction-level Signatures list instead of the (V, R, S) fields.
 	signer := types.LatestSignerForChainID(chainID)
+	if tx.Type() == types.FrameTxType {
+		return types.SignFrameTx(tx, signer, unlockedKey.PrivateKey)
+	}
 	return types.SignTx(tx, signer, unlockedKey.PrivateKey)
 }
 
@@ -303,8 +307,10 @@ func (ks *KeyStore) SignTxWithPassphrase(a accounts.Account, passphrase string, 
 		return nil, err
 	}
 	defer zeroKey(key.PrivateKey)
-	// Depending on the presence of the chain ID, sign with or without replay protection.
 	signer := types.LatestSignerForChainID(chainID)
+	if tx.Type() == types.FrameTxType {
+		return types.SignFrameTx(tx, signer, key.PrivateKey)
+	}
 	return types.SignTx(tx, signer, key.PrivateKey)
 }
 

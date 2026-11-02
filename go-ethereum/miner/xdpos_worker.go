@@ -49,6 +49,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 // XdcBroadcaster is the subset of the eth handler that the XdcWorker needs.
@@ -601,6 +602,24 @@ func (w *XdcWorker) commitNewWork() {
 		}
 	}
 
+	// EIP-7928 BAL completeness, mirroring miner.commit (worker.go): env.bal
+	// so far holds makeEnv's PreExecution merge plus per-tx merges from
+	// fillTransactions; Process on import additionally merges PostExecution
+	// (state-gas reservoir settle, block-level balance records). Without this
+	// the minted header's access-list hash mismatches the reconstructed one
+	// ("access list hash mismatch" at InsertChain, observed 2026-10-31 on
+	// hegota-20118 block 1: minted empty-encoding hash vs non-empty local).
+	allLogs := make([]*types.Log, 0)
+	for _, r := range env.receipts {
+		allLogs = append(allLogs, r.Logs...)
+	}
+	_, pbal, perr := core.PostExecution(context.Background(), w.miner.chainConfig, header.Number, header.Time, allLogs, env.evm, uint32(env.tcount+1))
+	if perr != nil {
+		log.Error("XDPoS2: PostExecution failed", "err", perr, "block", header.Number)
+		return
+	}
+	env.bal.Merge(pbal)
+
 	// Finalize: compute state root, fire HookReward at epoch switch,
 	// return assembled *types.Block.  Called ONCE (Q7.8).
 	//
@@ -618,6 +637,31 @@ func (w *XdcWorker) commitNewWork() {
 	if finErr != nil {
 		log.Error("XDPoS2: Finalize failed", "err", finErr, "block", header.Number)
 		return
+	}
+
+	// Amsterdam (EIP-7928) requires the block access list hash in the header;
+	// block_validator validates it against the BAL reconstructed during
+	// Process on import. XDPoS_v2.Finalize assembles the block itself and
+	// never runs core.AssembleBlock, so set the hash here from the env's
+	// construction BAL, mirroring miner.AssembleBlock. Must happen BEFORE
+	// Seal: Seal signs sigHash(header), which commits to this field.
+	//
+	// Epoch-switch note: HookReward runs inside v2engine.Finalize below, after
+	// env.bal is complete. Its state writes are therefore not recorded in the
+	// minted BAL — but they are not recorded at import either: Process passes
+	// its BAL to the meta engine's Finalize, which dispatches to the v2
+	// 7-arg Finalize that ignores it. Both sides skip HookReward accesses
+	// identically, so the hashes still match at checkpoint blocks. (If the v2
+	// Finalize ever grows BAL recording, this must move before that.)
+	if cfg := w.miner.chain.Config(); cfg.IsAmsterdam(header.Number, header.Time) && env.bal != nil {
+		enc := env.bal.ToEncodingObj()
+		balHash := enc.Hash()
+		asmHeader := assembled.Header()
+		asmHeader.BlockAccessListHash = &balHash
+		assembled = types.NewBlock(asmHeader, assembled.Body(), env.receipts, trie.NewStackTrie(nil)).WithAccessListUnsafe(enc)
+		log.Info("XDPoS2: Amsterdam BAL hash set on minted block", "number", header.Number, "balHash", balHash)
+	} else {
+		log.Warn("XDPoS2: BAL hash NOT set on minted block", "number", header.Number, "amsterdam", cfg.IsAmsterdam(header.Number, header.Time), "balNil", env.bal == nil)
 	}
 
 	// Seal: synchronous V2 seal writes header.Validator (ECDSA signature).

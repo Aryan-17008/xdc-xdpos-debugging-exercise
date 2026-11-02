@@ -41,6 +41,10 @@ type sigCache struct {
 func MakeSigner(config *params.ChainConfig, blockNumber *big.Int, blockTime uint64) Signer {
 	var signer Signer
 	switch {
+	// Bogota is block-gated on XDC chains (BogotaBlock), time-gated elsewhere
+	// (BogotaTime); honour both so MakeSigner works for either schedule.
+	case config.IsBogotaBlock(blockNumber) || config.IsBogota(blockNumber, blockTime):
+		signer = NewBogotaSigner(config.ChainID)
 	case config.IsPrague(blockNumber, blockTime):
 		signer = NewPragueSigner(config.ChainID)
 	case config.IsCancun(blockNumber, blockTime):
@@ -70,6 +74,10 @@ func LatestSigner(config *params.ChainConfig) Signer {
 	var signer Signer
 	if config.ChainID != nil {
 		switch {
+		// Bogota is block-gated on XDC chains (BogotaBlock), time-gated
+		// elsewhere (BogotaTime); honour both.
+		case config.BogotaTime != nil || config.BogotaBlock != nil:
+			signer = NewBogotaSigner(config.ChainID)
 		case config.PragueTime != nil:
 			signer = NewPragueSigner(config.ChainID)
 		case config.CancunTime != nil:
@@ -231,6 +239,9 @@ func newModernSigner(chainID *big.Int, fork forks.Fork) Signer {
 	if fork >= forks.Prague {
 		s.txtypes.set(SetCodeTxType)
 	}
+	if fork >= forks.Bogota {
+		s.txtypes.set(FrameTxType)
+	}
 	return s
 }
 
@@ -262,6 +273,10 @@ func (s *modernSigner) Sender(tx *Transaction) (common.Address, error) {
 	if tx.ChainId().Cmp(s.chainID) != 0 {
 		return common.Address{}, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.ChainId(), s.chainID)
 	}
+	// Frame transactions carry their sender explicitly; no ECDSA recovery.
+	if tt == FrameTxType {
+		return tx.FrameSender(), nil
+	}
 	// 'modern' txs are defined to use 0 and 1 as their recovery
 	// id, add 27 to become equivalent to unprotected Homestead signatures.
 	V, R, S := tx.RawSignatureValues()
@@ -276,6 +291,10 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	}
 	if tt == LegacyTxType {
 		return s.legacy.SignatureValues(tx, sig)
+	}
+	// Frame transactions don't use ECDSA signatures.
+	if tt == FrameTxType {
+		return new(big.Int), new(big.Int), new(big.Int), nil
 	}
 	// Check that chain ID of tx matches the signer. We also accept ID zero here,
 	// because it indicates that the chain ID was not specified in the tx.
@@ -299,6 +318,18 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 // - legacy Homestead transactions.
 func NewPragueSigner(chainId *big.Int) Signer {
 	return newModernSigner(chainId, forks.Prague)
+}
+
+// NewBogotaSigner returns a signer that accepts
+// - EIP-8141 frame transactions
+// - EIP-7702 set code transactions
+// - EIP-4844 blob transactions
+// - EIP-1559 dynamic fee transactions
+// - EIP-2930 access list transactions,
+// - EIP-155 replay protected transactions, and
+// - legacy Homestead transactions.
+func NewBogotaSigner(chainId *big.Int) Signer {
+	return newModernSigner(chainId, forks.Bogota)
 }
 
 // NewCancunSigner returns a signer that accepts

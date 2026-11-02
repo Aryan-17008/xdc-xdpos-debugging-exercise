@@ -1616,6 +1616,21 @@ func MarshalReceipt(receipt *types.Receipt, blockHash common.Hash, blockNumber u
 		fields["blobGasPrice"] = (*hexutil.Big)(receipt.BlobGasPrice)
 	}
 
+	if tx.Type() == types.FrameTxType {
+		fields["payer"] = receipt.Payer
+		if len(receipt.FrameReceipts) > 0 {
+			frameReceipts := make([]map[string]interface{}, len(receipt.FrameReceipts))
+			for i, fr := range receipt.FrameReceipts {
+				frameReceipts[i] = map[string]interface{}{
+					"status":  hexutil.Uint(fr.Status),
+					"gasUsed": hexutil.Uint64(fr.GasUsed),
+					"logs":    fr.Logs,
+				}
+			}
+			fields["frameReceipts"] = frameReceipts
+		}
+	}
+
 	// If the ContractAddress is 20 0x0 bytes, assume it is not a contract creation
 	if receipt.ContractAddress != (common.Address{}) {
 		fields["contractAddress"] = receipt.ContractAddress
@@ -1658,7 +1673,9 @@ func SubmitTransaction(ctx context.Context, b Backend, tx *types.Transaction) (c
 		return common.Hash{}, err
 	}
 
-	if tx.To() == nil {
+	if tx.Type() == types.FrameTxType {
+		log.Info("Submitted frame transaction", "hash", tx.Hash().Hex(), "sender", from, "frames", len(tx.Frames()), "gas", tx.Gas())
+	} else if tx.To() == nil {
 		addr := crypto.CreateAddress(from, tx.Nonce())
 		log.Info("Submitted contract creation", "hash", tx.Hash().Hex(), "from", from, "nonce", tx.Nonce(), "contract", addr.Hex(), "value", tx.Value())
 	} else {

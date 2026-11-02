@@ -130,6 +130,20 @@ func ReadGenesis(db ethdb.Database) (*Genesis, error) {
 
 // hashAlloc computes the state root according to the genesis specification.
 func hashAlloc(ga *types.GenesisAlloc, isUBT bool) (common.Hash, error) {
+	// EIP-8141/EIP-8250: ensure the frame expiry verifier and the keyed-nonce
+	// manager are present. Alloc may be a nil map (genesis without alloc).
+	if ga != nil {
+		if *ga == nil {
+			*ga = types.GenesisAlloc{}
+		}
+		if _, ok := (*ga)[params.FrameExpiryVerifierAddress]; !ok {
+			(*ga)[params.FrameExpiryVerifierAddress] = types.Account{Nonce: 1, Code: params.FrameExpiryVerifierCode, Balance: common.Big0}
+		}
+		// EIP-8250: ensure the keyed-nonce manager is present.
+		if _, ok := (*ga)[params.NonceManagerAddress]; !ok {
+			(*ga)[params.NonceManagerAddress] = types.Account{Nonce: 1, Code: params.NonceManagerCode, Balance: common.Big0}
+		}
+	}
 	// If a genesis-time verkle trie is requested, create a trie config
 	// with the verkle trie enabled so that the tree can be initialized
 	// as such.
@@ -168,6 +182,20 @@ func hashAlloc(ga *types.GenesisAlloc, isUBT bool) (common.Hash, error) {
 // flushAlloc is very similar with hash, but the main difference is all the
 // generated states will be persisted into the given database.
 func flushAlloc(ga *types.GenesisAlloc, triedb *triedb.Database, tracer *tracing.Hooks) (common.Hash, error) {
+	// EIP-8141/EIP-8250: ensure the frame expiry verifier and the keyed-nonce
+	// manager are present. Alloc may be a nil map (genesis without alloc).
+	if ga != nil {
+		if *ga == nil {
+			*ga = types.GenesisAlloc{}
+		}
+		if _, ok := (*ga)[params.FrameExpiryVerifierAddress]; !ok {
+			(*ga)[params.FrameExpiryVerifierAddress] = types.Account{Nonce: 1, Code: params.FrameExpiryVerifierCode, Balance: common.Big0}
+		}
+		// EIP-8250: ensure the keyed-nonce manager is present.
+		if _, ok := (*ga)[params.NonceManagerAddress]; !ok {
+			(*ga)[params.NonceManagerAddress] = types.Account{Nonce: 1, Code: params.NonceManagerCode, Balance: common.Big0}
+		}
+	}
 	emptyRoot := types.EmptyRootHash
 	if triedb.IsUBT() {
 		emptyRoot = types.EmptyBinaryHash
@@ -1228,6 +1256,10 @@ func DeveloperGenesisBlock(gasLimit uint64, faucet *common.Address) *Genesis {
 			params.BuilderExitAddress:    {Nonce: 1, Code: params.BuilderExitCode, Balance: common.Big0},
 			// EIP-7997 - Deterministic deployment factory
 			params.DeterministicFactoryAddress: {Nonce: 1, Code: params.DeterministicFactoryCode, Balance: common.Big0},
+			// EIP-8141 - Frame expiry verifier
+			params.FrameExpiryVerifierAddress: {Nonce: 1, Code: params.FrameExpiryVerifierCode, Balance: common.Big0},
+			// EIP-8250 - Keyed nonce manager
+			params.NonceManagerAddress: {Nonce: 1, Code: params.NonceManagerCode, Balance: common.Big0},
 		},
 	}
 	if faucet != nil {

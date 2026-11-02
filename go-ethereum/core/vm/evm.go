@@ -130,6 +130,10 @@ type EVM struct {
 	readOnly   bool   // Whether to throw on stateful modifications
 	returnData []byte // Last CALL's return data for subsequent reuse
 
+	// EIP-8141: Frame transaction context.
+	FrameCtx     *FrameContext // Set when executing a frame transaction.
+	ApproveScope uint8         // Set by APPROVE opcode (0=not set, 1/2/3=approval scope bitmask).
+
 	arena *stackArena
 }
 

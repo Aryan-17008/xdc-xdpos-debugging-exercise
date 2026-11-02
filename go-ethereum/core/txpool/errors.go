@@ -72,6 +72,11 @@ var (
 	// transactions is reached for specific accounts.
 	ErrInflightTxLimitReached = errors.New("in-flight transaction limit reached for delegated accounts")
 
+	// ErrFrameTxInflightLimit is returned when a sender already has a pending
+	// frame transaction and attempts to add another one. EIP-8141 permits at
+	// most one pending frame transaction per sender in the public mempool.
+	ErrFrameTxInflightLimit = errors.New("in-flight frame transaction limit reached")
+
 	// ErrKZGVerificationError is returned when a KZG proof was not verified correctly.
 	ErrKZGVerificationError = errors.New("KZG verification error")
 

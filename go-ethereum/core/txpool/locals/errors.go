@@ -32,6 +32,8 @@ func IsTemporaryReject(err error) bool {
 		return true
 	case errors.Is(err, txpool.ErrInflightTxLimitReached):
 		return true
+	case errors.Is(err, txpool.ErrFrameTxInflightLimit):
+		return true
 	case errors.Is(err, legacypool.ErrAuthorityReserved):
 		return true
 	case errors.Is(err, txpool.ErrUnderpriced):

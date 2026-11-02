@@ -1,0 +1,43 @@
+# Diagnostic evidence extracts — captured 2026-10-03 before reboot
+
+## 1. geth orphaned-fork wedge (shared base-node log)
+  genesis hash on ALL nodes      : 0x678c2b44efd8...
+  canonical block 63            : 0x5044e77919f6...
+  geth orphan block 63          : 0xfb06570de0c0...
+  signal counts in run-s900.log :
+    unknown ancestor             : 396
+    snapshot walk-back failed    : 6243
+    V2 gap header 450 missing    : 95 (MISLEADING — downstream symptom)
+  sample walk-back lines:
+    snapshot walk-back failed (parents mismatch AND chain miss) walkNumber=100 walkHash=0
+    snapshot walk-back failed (parents mismatch AND chain miss) walkNumber=101 walkHash=0
+    snapshot walk-back failed (parents mismatch AND chain miss) walkNumber=102 walkHash=0
+
+## 2. xone stale-snapshot wedge (k-xone.log — BEFORE fix)
+    Gap number mismatch lines   : 280
+    InsertChain failed lines    : 329
+  samples:
+    [verifyQC] Gap number mismatch           [31mexpected[0m=1
+
+## 3. xone AFTER fresh-datadir fix (k-xone2.log)
+    Gap number mismatch lines   : 0
+    InsertChain failed lines    : 0
+
+## 4. nethermind InvalidStateRoot at block 1796 (k-nethermind-final.log)
+    03 Oct 18:52:38 | Encountered exception Nethermind.Blockchain.InvalidBlockException: InvalidStateRoot: State root in header does not match. Expected 0x388948882602e1814eba177aa0df9a4a748aaf90a105b4cf097676618f6daf35, got 0x897abe2eb35722d6a39ad922a2556118765f2f3961e48787ff938391851beeb6
+    03 Oct 18:52:38 | Issue processing block Hash: 0xcf0beabe0e20dcac4d0d54478ef205d7b92eb50a391c6a12996ad76fbdc01e02
+     Nethermind.Blockchain.InvalidBlockException: InvalidStateRoot: State root in header does not match. Expected 0x388948882602e1814eba177aa0df9a4a748aaf90a105b4cf097676618f6daf35, got 0x897abe2eb35722d6a39ad922a2556118765f2f3961e48787ff938391851beeb6
+    03 Oct 18:52:38 | Encountered exception Nethermind.Blockchain.InvalidBlockException: InvalidStateRoot: State root in header does not match. Expected 0x388948882602e1814eba177aa0df9a4a748aaf90a105b4cf097676618f6daf35, got 0x897abe2eb35722d6a39ad922a2556118765f2f3961e48787ff938391851beeb6
+
+## 5. nethermind misleading progress (k-nethermind.log)
+    Imported lines: 0   Committing lines: 0   ExceptionCaught: 1857
+
+## 6. Chain invariant: state-root cadence (canonical, blocks 1200-1900)
+    changes every 15 blocks: 1771, 1786, [1796 = EXTRA], 1801, 1816, 1831
+    block 1796 = one-off off-schedule contract-storage write (no balance delta,
+                 no txs, empty penalties, masternode set unchanged at 4)
+
+## 7. PROOF: nethermind's computed root == block 1795's root
+    canonical block 1795 stateRoot : 0x897abe2eb35722d6a39ad922a2556118765f2f3961e48787ff938391851beeb6
+    nethermind computed for 1796    : 0x897abe2eb35722d6a39ad922a2556118765f2f3961e48787ff938391851beeb6
+    verdict                         : IDENTICAL — nethermind did not apply block 1796's state transition

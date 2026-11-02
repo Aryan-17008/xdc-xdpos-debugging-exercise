@@ -19,6 +19,7 @@ package txpool
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -70,8 +71,18 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	if tx.Size() > opts.MaxSize {
 		return fmt.Errorf("%w: transaction size %v, limit %v", ErrOversizedData, tx.Size(), opts.MaxSize)
 	}
-	// Ensure only transactions that have been enabled are accepted
-	rules := opts.Config.Rules(head.Number, head.Difficulty.Sign() == 0, head.Time)
+	// Ensure only transactions that have been enabled are accepted.
+	// Merge marker: upstream uses difficulty==0 (post-merge PoW). XDPoS
+	// blocks always carry difficulty 1, so for XDC chains the marker is
+	// London activation — otherwise the pool's Rules never enable
+	// Osaka/Amsterdam/Bogota and frame txs are rejected with
+	// "pool not yet in Bogota" even though execution accepts them
+	// (hegota-20118 recon, 2026-10-31).
+	isMerge := head.Difficulty.Sign() == 0
+	if opts.Config.IsXDC() {
+		isMerge = opts.Config.IsLondon(head.Number)
+	}
+	rules := opts.Config.Rules(head.Number, isMerge, head.Time)
 	if !rules.IsBerlin && tx.Type() != types.LegacyTxType {
 		return fmt.Errorf("%w: type %d rejected, pool not yet in Berlin", core.ErrTxTypeNotSupported, tx.Type())
 	}
@@ -83,6 +94,9 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	}
 	if !rules.IsPrague && tx.Type() == types.SetCodeTxType {
 		return fmt.Errorf("%w: type %d rejected, pool not yet in Prague", core.ErrTxTypeNotSupported, tx.Type())
+	}
+	if !rules.IsBogota && tx.Type() == types.FrameTxType {
+		return fmt.Errorf("%w: type %d rejected, pool not yet in Bogota", core.ErrTxTypeNotSupported, tx.Type())
 	}
 	// Check whether the init code size has been exceeded
 	if tx.To() == nil {
@@ -118,9 +132,41 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSender, err)
 	}
-	// Limit nonce to 2^64-1 per EIP-2681
+	// EIP-8141: structural validation of frame transactions.
+	var frameTx *types.FrameTx
+	if tx.Type() == types.FrameTxType {
+		frameTx = tx.GetFrameTx()
+		if frameTx == nil {
+			return fmt.Errorf("%w: missing frame payload", core.ErrFrameTxInvalid)
+		}
+		if err := frameTx.Validate(); err != nil {
+			return fmt.Errorf("%w: %v", core.ErrFrameTxInvalid, err)
+		}
+		if len(frameTx.Frames) == 0 {
+			return fmt.Errorf("%w: frame tx has no frames", core.ErrFrameTxInvalid)
+		}
+		if len(frameTx.Frames) > params.MaxFrames {
+			return fmt.Errorf("%w: frame tx has %d frames, max %d", core.ErrFrameTxInvalid, len(frameTx.Frames), params.MaxFrames)
+		}
+		for i, frame := range frameTx.Frames {
+			if frame.Mode > types.FrameModeSender {
+				return fmt.Errorf("%w: frame %d has invalid mode %d", core.ErrFrameTxInvalid, i, frame.Mode)
+			}
+		}
+		blobFeeCap := tx.BlobGasFeeCap()
+		if len(frameTx.BlobHashes) > 0 {
+			return fmt.Errorf("%w: blob transactions not supported for frame txs in v1", core.ErrFrameTxInvalid)
+		}
+		if blobFeeCap != nil && blobFeeCap.Sign() > 0 {
+			return fmt.Errorf("%w: blob fee cap set without blobs", core.ErrFrameTxInvalid)
+		}
+	}
+	// Limit nonce to 2^64-1 per EIP-2681. EIP-8250 single-use frame
+	// transactions deliberately use MaxUint64 as a sentinel sequence.
 	if tx.Nonce()+1 < tx.Nonce() {
-		return core.ErrNonceMax
+		if frame := tx.GetFrameTx(); frame == nil || !frame.IsSingleUseNonce() {
+			return core.ErrNonceMax
+		}
 	}
 	// Sanity check for extremely large numbers (supported by RLP or RPC)
 	value, overflow := uint256.FromBig(tx.Value())
@@ -139,28 +185,51 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	if opts.Config.IsXDC() {
 		intrRules.IsIstanbul = false
 	}
-	intrGas, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.SetCodeAuthorizations(), from, tx.To(), value, intrRules)
-	if err != nil {
-		return err
-	}
-	if tx.Gas() < intrGas {
-		return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrIntrinsicGas, tx.Gas(), intrGas)
-	}
-	// Ensure the transaction can cover floor data gas.
-	if rules.IsPrague {
-		floorDataGas, err := core.FloorDataGas(rules, from, tx.To(), value, tx.Data(), tx.AccessList())
+	var intrGas uint64
+	if frameTx != nil {
+		var err error
+		intrGas, err = frameTx.IntrinsicGas()
+		if err != nil {
+			return fmt.Errorf("%w: %v", core.ErrFrameTxInvalid, err)
+		}
+		if tx.Gas() < intrGas {
+			return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrIntrinsicGas, tx.Gas(), intrGas)
+		}
+	} else {
+		var err error
+		intrGas, err = core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.SetCodeAuthorizations(), from, tx.To(), value, intrRules)
 		if err != nil {
 			return err
 		}
-		// Make sure the transaction has sufficient gas allowance to
-		// pay the floor cost.
-		if tx.Gas() < floorDataGas {
-			return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrFloorDataGas, tx.Gas(), floorDataGas)
+		if tx.Gas() < intrGas {
+			return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrIntrinsicGas, tx.Gas(), intrGas)
 		}
-		// In Amsterdam, the transaction gas limit is allowed to exceed
-		// params.MaxTxGas, but the calldata floor cost is capped by it.
-		if rules.IsAmsterdam && max(intrGas, floorDataGas) > params.MaxTxGas {
-			return fmt.Errorf("%w: intrinsic cost %v, floor: %v", core.ErrFloorDataGas, intrGas, floorDataGas)
+	}
+	// Ensure the transaction can cover floor data gas.
+	if rules.IsPrague {
+		if frameTx != nil {
+			floorDataGas, err := frameTx.FloorDataGas()
+			if err != nil {
+				return fmt.Errorf("%w: %v", core.ErrFrameTxInvalid, err)
+			}
+			if tx.Gas() < floorDataGas {
+				return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrFloorDataGas, tx.Gas(), floorDataGas)
+			}
+		} else {
+			floorDataGas, err := core.FloorDataGas(rules, from, tx.To(), value, tx.Data(), tx.AccessList())
+			if err != nil {
+				return err
+			}
+			// Make sure the transaction has sufficient gas allowance to
+			// pay the floor cost.
+			if tx.Gas() < floorDataGas {
+				return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrFloorDataGas, tx.Gas(), floorDataGas)
+			}
+			// In Amsterdam, the transaction gas limit is allowed to exceed
+			// params.MaxTxGas, but the calldata floor cost is capped by it.
+			if rules.IsAmsterdam && max(intrGas, floorDataGas) > params.MaxTxGas {
+				return fmt.Errorf("%w: intrinsic cost %v, floor: %v", core.ErrFloorDataGas, intrGas, floorDataGas)
+			}
 		}
 	}
 	// Ensure the gasprice is high enough to cover the requirement of the calling pool.
@@ -286,6 +355,37 @@ type ValidationOptionsWithState struct {
 //
 // This check is public to allow different transaction pools to check the stateful
 // rules without duplicating code and running the risk of missed updates.
+// ValidateKeyedFrameNonce checks the EIP-8250 keyed nonce slots for a frame
+// transaction against the current state. A keyed transaction is only executable
+// when each selected key is exactly at the transaction's nonce sequence, or is
+// still unused for the single-use form.
+func ValidateKeyedFrameNonce(frame *types.FrameTx, statedb *state.StateDB) error {
+	singleUse := frame.NonceSeq == math.MaxUint64
+	for _, key := range frame.NonceKeys {
+		if key == nil {
+			return fmt.Errorf("%w: nil nonce key", core.ErrFrameTxInvalid)
+		}
+		stored := statedb.GetState(params.NonceManagerAddress, types.NonceManagerSlot(frame.Sender, key))
+		if singleUse {
+			if stored != (common.Hash{}) {
+				return fmt.Errorf("%w: address %v, nonce key %s already used", core.ErrNonceTooLow, frame.Sender.Hex(), key.String())
+			}
+			continue
+		}
+		var have uint64
+		if stored != (common.Hash{}) {
+			have = stored.Big().Uint64()
+		}
+		if have < frame.NonceSeq {
+			return fmt.Errorf("%w: address %v, nonce key %s, tx: %d state: %d", core.ErrNonceTooHigh, frame.Sender.Hex(), key.String(), frame.NonceSeq, have)
+		}
+		if have > frame.NonceSeq {
+			return fmt.Errorf("%w: address %v, nonce key %s, tx: %d state: %d", core.ErrNonceTooLow, frame.Sender.Hex(), key.String(), frame.NonceSeq, have)
+		}
+	}
+	return nil
+}
+
 func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, opts *ValidationOptionsWithState) error {
 	// Ensure the transaction adheres to nonce ordering
 	from, err := types.Sender(signer, tx) // already validated (and cached), but cleaner to check
@@ -293,15 +393,23 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 		log.Error("Transaction sender recovery failed", "err", err)
 		return err
 	}
-	next := opts.State.GetNonce(from)
-	if next > tx.Nonce() {
-		return fmt.Errorf("%w: next nonce %v, tx nonce %v", core.ErrNonceTooLow, next, tx.Nonce())
-	}
-	// Ensure the transaction doesn't produce a nonce gap in pools that do not
-	// support arbitrary orderings
-	if opts.FirstNonceGap != nil {
-		if gap := opts.FirstNonceGap(from); gap < tx.Nonce() {
-			return fmt.Errorf("%w: tx nonce %v, gapped nonce %v", core.ErrNonceTooHigh, tx.Nonce(), gap)
+	if frame := tx.GetFrameTx(); frame != nil && frame.IsKeyedNonce() {
+		// Keyed nonces (EIP-8250) are independent of the sender's account
+		// nonce, so the linear account-nonce ordering does not apply.
+		if err := ValidateKeyedFrameNonce(frame, opts.State); err != nil {
+			return err
+		}
+	} else {
+		next := opts.State.GetNonce(from)
+		if next > tx.Nonce() {
+			return fmt.Errorf("%w: next nonce %v, tx nonce %v", core.ErrNonceTooLow, next, tx.Nonce())
+		}
+		// Ensure the transaction doesn't produce a nonce gap in pools that do not
+		// support arbitrary orderings
+		if opts.FirstNonceGap != nil {
+			if gap := opts.FirstNonceGap(from); gap < tx.Nonce() {
+				return fmt.Errorf("%w: tx nonce %v, gapped nonce %v", core.ErrNonceTooHigh, tx.Nonce(), gap)
+			}
 		}
 	}
 	// Ensure the transactor has enough funds to cover the transaction costs

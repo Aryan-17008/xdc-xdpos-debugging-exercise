@@ -18,6 +18,7 @@
 package legacypool
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -262,9 +263,13 @@ type LegacyPool struct {
 	reserver      txpool.Reserver              // Address reserver to ensure exclusivity across subpools
 
 	pending map[common.Address]*list // All currently processable transactions
-	queue   *queue
-	all     *lookup     // All transactions to allow lookups
-	priced  *pricedList // All transactions sorted by price
+	// keyedFrames tracks at most one keyed-nonce frame transaction per sender.
+	// These transactions are independent of the account nonce and are therefore
+	// kept out of the linear pending/queue nonce lists.
+	keyedFrames map[common.Address]*types.Transaction
+	queue       *queue
+	all         *lookup     // All transactions to allow lookups
+	priced      *pricedList // All transactions sorted by price
 
 	reqResetCh      chan *txpoolResetRequest
 	reqPromoteCh    chan *accountSet
@@ -295,6 +300,7 @@ func New(config Config, chain BlockChain) *LegacyPool {
 		chainconfig:     chain.Config(),
 		signer:          signer,
 		pending:         make(map[common.Address]*list),
+		keyedFrames:     make(map[common.Address]*types.Transaction),
 		queue:           newQueue(config, signer),
 		all:             newLookup(),
 		reqResetCh:      make(chan *txpoolResetRequest),
@@ -326,7 +332,7 @@ func (pool *LegacyPool) Filter(tx *types.Transaction) bool {
 // FilterType returns whether the legacy pool supports the given transaction type.
 func (pool *LegacyPool) FilterType(kind byte) bool {
 	switch kind {
-	case types.LegacyTxType, types.AccessListTxType, types.DynamicFeeTxType, types.SetCodeTxType:
+	case types.LegacyTxType, types.AccessListTxType, types.DynamicFeeTxType, types.SetCodeTxType, types.FrameTxType:
 		return true
 	default:
 		return false
@@ -483,7 +489,7 @@ func (pool *LegacyPool) Stats() (int, int) {
 // stats retrieves the current pool stats, namely the number of pending and the
 // number of queued (non-executable) transactions.
 func (pool *LegacyPool) stats() (int, int) {
-	pending := 0
+	pending := len(pool.keyedFrames)
 	for _, list := range pool.pending {
 		pending += list.Len()
 	}
@@ -496,9 +502,15 @@ func (pool *LegacyPool) Content() (map[common.Address][]*types.Transaction, map[
 	pool.mu.RLock()
 	defer pool.mu.RUnlock()
 
-	pending := make(map[common.Address][]*types.Transaction, len(pool.pending))
+	pending := make(map[common.Address][]*types.Transaction, len(pool.pending)+len(pool.keyedFrames))
 	for addr, list := range pool.pending {
 		pending[addr] = list.Flatten()
+	}
+	for addr, tx := range pool.keyedFrames {
+		pending[addr] = append(pending[addr], tx)
+		slices.SortFunc(pending[addr], func(a, b *types.Transaction) int {
+			return cmp.Compare(a.Nonce(), b.Nonce())
+		})
 	}
 	queued := pool.queue.content()
 	return pending, queued
@@ -513,6 +525,12 @@ func (pool *LegacyPool) ContentFrom(addr common.Address) ([]*types.Transaction, 
 	var pending []*types.Transaction
 	if list, ok := pool.pending[addr]; ok {
 		pending = list.Flatten()
+	}
+	if tx := pool.keyedFrames[addr]; tx != nil {
+		pending = append(pending, tx)
+		slices.SortFunc(pending, func(a, b *types.Transaction) int {
+			return cmp.Compare(a.Nonce(), b.Nonce())
+		})
 	}
 	queued := pool.queue.contentFrom(addr)
 	return pending, queued
@@ -533,7 +551,7 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) (map[common.Address
 	defer pool.mu.RUnlock()
 
 	var count int
-	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending))
+	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending)+len(pool.keyedFrames))
 	for addr, list := range pool.pending {
 		txs := list.Flatten()
 
@@ -577,6 +595,29 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) (map[common.Address
 			count += len(lazies)
 		}
 	}
+	for addr, tx := range pool.keyedFrames {
+		if filter.MinTip != nil && tx.EffectiveGasTipIntCmp(filter.MinTip, filter.BaseFee) < 0 {
+			continue
+		}
+		if filter.GasLimitCap != 0 && tx.Gas() > filter.GasLimitCap {
+			continue
+		}
+		lazy := &txpool.LazyTransaction{
+			Pool:      pool,
+			Hash:      tx.Hash(),
+			Tx:        tx,
+			Time:      tx.Time(),
+			GasFeeCap: uint256.MustFromBig(tx.GasFeeCap()),
+			GasTipCap: uint256.MustFromBig(tx.GasTipCap()),
+			Gas:       tx.Gas(),
+			BlobGas:   tx.BlobGas(),
+		}
+		pending[addr] = append(pending[addr], lazy)
+		slices.SortFunc(pending[addr], func(a, b *txpool.LazyTransaction) int {
+			return cmp.Compare(a.Tx.Nonce(), b.Tx.Nonce())
+		})
+		count++
+	}
 	return pending, count
 }
 
@@ -600,7 +641,8 @@ func (pool *LegacyPool) ValidateTxBasics(tx *types.Transaction) error {
 			1<<types.LegacyTxType |
 			1<<types.AccessListTxType |
 			1<<types.DynamicFeeTxType |
-			1<<types.SetCodeTxType,
+			1<<types.SetCodeTxType |
+			1<<types.FrameTxType,
 		MaxSize: txMaxSize,
 		MinTip:  minTip,
 	}
@@ -632,16 +674,23 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) error {
 		FirstNonceGap:    nil, // Pool allows arbitrary arrival order, don't invalidate nonce gaps
 		UsedAndLeftSlots: nil, // Pool has own mechanism to limit the number of transactions
 		ExistingExpenditure: func(addr common.Address) *big.Int {
+			spent := new(big.Int)
 			if list := pool.pending[addr]; list != nil {
-				return list.totalcost.ToBig()
+				spent.Set(list.totalcost.ToBig())
 			}
-			return new(big.Int)
+			if tx := pool.keyedFrames[addr]; tx != nil {
+				spent.Add(spent, tx.Cost())
+			}
+			return spent
 		},
 		ExistingCost: func(addr common.Address, nonce uint64) *big.Int {
 			if list := pool.pending[addr]; list != nil {
 				if tx := list.txs.Get(nonce); tx != nil {
 					return tx.Cost()
 				}
+			}
+			if tx := pool.keyedFrames[addr]; tx != nil && tx.Nonce() == nonce {
+				return tx.Cost()
 			}
 			return nil
 		},
@@ -657,6 +706,11 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction) error {
 // **executable** transaction, e.g. disallow stacked and gapped transactions
 // from the account.
 func (pool *LegacyPool) checkDelegationLimit(tx *types.Transaction) error {
+	if isKeyedFrameTx(tx) {
+		// Keyed frame transactions are capped separately at one pending frame
+		// transaction per sender.
+		return nil
+	}
 	from, _ := types.Sender(pool.signer, tx) // validated
 
 	// Short circuit if the sender has neither delegation nor pending delegation.
@@ -906,8 +960,9 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 	var (
 		_, hasPending = pool.pending[from]
 		_, hasQueued  = pool.queue.get(from)
+		_, hasKeyed   = pool.keyedFrames[from]
 	)
-	if !hasPending && !hasQueued {
+	if !hasPending && !hasQueued && !hasKeyed {
 		if err := pool.reserver.Hold(from); err != nil {
 			return false, err
 		}
@@ -957,7 +1012,7 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 		}
 
 		// If the new transaction is a future transaction it should never churn pending transactions
-		if pool.isGapped(from, tx) {
+		if !isKeyedFrameTx(tx) && pool.isGapped(from, tx) {
 			var replacesPending bool
 			for _, dropTx := range drop {
 				dropSender, _ := types.Sender(pool.signer, dropTx)
@@ -985,6 +1040,17 @@ func (pool *LegacyPool) add(tx *types.Transaction) (replaced bool, err error) {
 			dropped := pool.removeTx(tx.Hash(), false, sender != from) // Don't unreserve the sender of the tx being added if last from the acc
 
 			pool.changesSinceReorg += dropped
+		}
+	}
+
+	// Keyed-nonce frame transactions are independent of the account nonce and
+	// live outside the linear pending/queue lists.
+	if isKeyedFrameTx(tx) {
+		return pool.addKeyedFrameTx(from, tx)
+	}
+	if tx.Type() == types.FrameTxType {
+		if pool.keyedFrames[from] != nil {
+			return false, txpool.ErrFrameTxInflightLimit
 		}
 	}
 
@@ -1043,6 +1109,108 @@ func (pool *LegacyPool) isGapped(from common.Address, tx *types.Transaction) boo
 		}
 	}
 	return false
+}
+
+// isKeyedFrameTx reports whether the transaction is a frame transaction using
+// EIP-8250 keyed nonces rather than the sender's account nonce.
+func isKeyedFrameTx(tx *types.Transaction) bool {
+	frame := tx.GetFrameTx()
+	return frame != nil && frame.IsKeyedNonce()
+}
+
+// pendingFrameTx returns an existing pending frame transaction from the given
+// sender, if any. Keyed frame transactions are tracked separately.
+func (pool *LegacyPool) pendingFrameTx(from common.Address) *types.Transaction {
+	if list := pool.pending[from]; list != nil {
+		for _, tx := range list.Flatten() {
+			if tx.Type() == types.FrameTxType {
+				return tx
+			}
+		}
+	}
+	return nil
+}
+
+// frameReplacementAllowed reports whether new meets the price bump required to
+// replace old. The calculation matches list.Add.
+func frameReplacementAllowed(old, newer *types.Transaction, priceBump uint64) bool {
+	if old.GasFeeCapCmp(newer) >= 0 || old.GasTipCapCmp(newer) >= 0 {
+		return false
+	}
+	a := big.NewInt(100 + int64(priceBump))
+	aFeeCap := new(big.Int).Mul(a, old.GasFeeCap())
+	aTip := a.Mul(a, old.GasTipCap())
+	b := big.NewInt(100)
+	if newer.GasFeeCapIntCmp(aFeeCap.Div(aFeeCap, b)) < 0 {
+		return false
+	}
+	if newer.GasTipCapIntCmp(aTip.Div(aTip, b)) < 0 {
+		return false
+	}
+	return true
+}
+
+// addKeyedFrameTx inserts a keyed-nonce frame transaction into the dedicated
+// keyed-frame set. At most one such transaction may be pending per sender.
+func (pool *LegacyPool) addKeyedFrameTx(from common.Address, tx *types.Transaction) (bool, error) {
+	frame := tx.GetFrameTx()
+	old := pool.keyedFrames[from]
+	if old != nil {
+		oldFrame := old.GetFrameTx()
+		if old.Nonce() != tx.Nonce() || !oldFrame.NonceKeySetEqual(frame) {
+			return false, txpool.ErrFrameTxInflightLimit
+		}
+		if !frameReplacementAllowed(old, tx, pool.config.PriceBump) {
+			return false, txpool.ErrReplaceUnderpriced
+		}
+	} else if pool.pendingFrameTx(from) != nil {
+		return false, txpool.ErrFrameTxInflightLimit
+	}
+	// Validate against the current state in case the head advanced since the
+	// last maintenance cycle.
+	if err := txpool.ValidateKeyedFrameNonce(frame, pool.currentState); err != nil {
+		return false, err
+	}
+	if old != nil {
+		pool.all.Remove(old.Hash())
+		pool.priced.Removed(1)
+		pendingReplaceMeter.Mark(1)
+	} else {
+		pendingGauge.Inc(1)
+	}
+	pool.keyedFrames[from] = tx
+	pool.all.Add(tx)
+	pool.priced.Put(tx)
+	pool.queueTxEvent(tx)
+
+	log.Trace("Pooled new keyed frame transaction", "hash", tx.Hash(), "from", from, "seq", tx.Nonce())
+	return old != nil, nil
+}
+
+// demoteKeyedFrames removes keyed frame transactions that are no longer valid
+// against the current state.
+func (pool *LegacyPool) demoteKeyedFrames() {
+	gasLimit := pool.currentHead.Load().GasLimit
+	for addr, tx := range pool.keyedFrames {
+		invalid := tx.Gas() > gasLimit ||
+			pool.currentState.GetBalance(addr).ToBig().Cmp(tx.Cost()) < 0 ||
+			txpool.ValidateKeyedFrameNonce(tx.GetFrameTx(), pool.currentState) != nil
+		if !invalid {
+			continue
+		}
+		hash := tx.Hash()
+		pool.all.Remove(hash)
+		pool.priced.Removed(1)
+		pendingGauge.Dec(1)
+		delete(pool.keyedFrames, addr)
+		log.Trace("Removed invalid keyed frame transaction", "hash", hash)
+
+		_, hasPending := pool.pending[addr]
+		_, hasQueued := pool.queue.get(addr)
+		if !hasPending && !hasQueued {
+			pool.reserver.Release(addr)
+		}
+	}
 }
 
 // enqueueTx inserts a new transaction into the non-executable transaction queue.
@@ -1291,8 +1459,9 @@ func (pool *LegacyPool) removeTx(hash common.Hash, outofbound bool, unreserve bo
 			var (
 				_, hasPending = pool.pending[addr]
 				_, hasQueued  = pool.queue.get(addr)
+				_, hasKeyed   = pool.keyedFrames[addr]
 			)
-			if !hasPending && !hasQueued {
+			if !hasPending && !hasQueued && !hasKeyed {
 				pool.reserver.Release(addr)
 			}
 		}()
@@ -1301,6 +1470,12 @@ func (pool *LegacyPool) removeTx(hash common.Hash, outofbound bool, unreserve bo
 	pool.all.Remove(hash)
 	if outofbound {
 		pool.priced.Removed(1)
+	}
+	// Keyed frame transactions are tracked outside the linear nonce lists.
+	if keyed := pool.keyedFrames[addr]; keyed != nil && keyed.Hash() == hash {
+		delete(pool.keyedFrames, addr)
+		pendingGauge.Dec(1)
+		return 1
 	}
 	// Remove the transaction from the pending lists and reset the account nonce
 	if pending := pool.pending[addr]; pending != nil {
@@ -1483,6 +1658,7 @@ func (pool *LegacyPool) runReorg(done chan struct{}, reset *txpoolResetRequest, 
 	// because of another transaction (e.g. higher gas price).
 	if reset != nil {
 		pool.demoteUnexecutables()
+		pool.demoteKeyedFrames()
 		if reset.newHead != nil {
 			if pool.chainconfig.IsLondon(new(big.Int).Add(reset.newHead.Number, big.NewInt(1))) {
 				pendingBaseFee := eip1559.CalcBaseFee(pool.chainconfig, reset.newHead)
@@ -1642,6 +1818,12 @@ func (pool *LegacyPool) promoteExecutables(accounts []common.Address) []*types.T
 	promoted := make([]*types.Transaction, 0, len(promotable))
 	for _, tx := range promotable {
 		from, _ := types.Sender(pool.signer, tx) // already validated
+		if tx.Type() == types.FrameTxType && !isKeyedFrameTx(tx) && pool.keyedFrames[from] != nil {
+			// Keep at most one pending frame transaction per sender.
+			pool.all.Remove(tx.Hash())
+			pool.priced.Removed(1)
+			continue
+		}
 		if pool.promoteTx(from, tx.Hash(), tx) {
 			promoted = append(promoted, tx)
 		}
@@ -1656,7 +1838,8 @@ func (pool *LegacyPool) promoteExecutables(accounts []common.Address) []*types.T
 	// release all accounts that have no more transactions in the pool
 	for _, addr := range removedAddresses {
 		_, hasPending := pool.pending[addr]
-		if !hasPending {
+		_, hasKeyed := pool.keyedFrames[addr]
+		if !hasPending && !hasKeyed {
 			pool.reserver.Release(addr)
 		}
 	}
@@ -1757,7 +1940,8 @@ func (pool *LegacyPool) truncateQueue() {
 
 	for _, addr := range removedAddresses {
 		_, hasPending := pool.pending[addr]
-		if !hasPending {
+		_, hasKeyed := pool.keyedFrames[addr]
+		if !hasPending && !hasKeyed {
 			pool.reserver.Release(addr)
 		}
 	}
@@ -1818,7 +2002,9 @@ func (pool *LegacyPool) demoteUnexecutables() {
 		if list.Empty() {
 			delete(pool.pending, addr)
 			pendingAddrsGauge.Dec(1)
-			if _, ok := pool.queue.get(addr); !ok {
+			_, hasQueued := pool.queue.get(addr)
+			_, hasKeyed := pool.keyedFrames[addr]
+			if !hasQueued && !hasKeyed {
 				pool.reserver.Release(addr)
 			}
 		}
@@ -2064,17 +2250,27 @@ func (pool *LegacyPool) Clear() {
 	// can't happen until Clear releases the reservation lock. Clear cannot
 	// acquire the subpool lock until the transaction addition is completed.
 
-	for addr := range pool.pending {
-		if _, ok := pool.queue.get(addr); !ok {
-			pool.reserver.Release(addr)
+	released := make(map[common.Address]struct{})
+	release := func(addr common.Address) {
+		if _, ok := released[addr]; ok {
+			return
 		}
+		released[addr] = struct{}{}
+		pool.reserver.Release(addr)
+	}
+	for addr := range pool.pending {
+		release(addr)
+	}
+	for addr := range pool.keyedFrames {
+		release(addr)
 	}
 	for _, addr := range pool.queue.addresses() {
-		pool.reserver.Release(addr)
+		release(addr)
 	}
 	pool.all.Clear()
 	pool.priced.Reheap()
 	pool.pending = make(map[common.Address]*list)
+	pool.keyedFrames = make(map[common.Address]*types.Transaction)
 	pool.queue = newQueue(pool.config, pool.signer)
 	pool.pendingNonces = newNoncer(pool.currentState)
 

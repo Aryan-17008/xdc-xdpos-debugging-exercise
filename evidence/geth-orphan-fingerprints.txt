@@ -1,0 +1,7 @@
+geth orphan branch (node5, pre-resync) - kept for the writeup:
+  block 0   0x678c2b44efd8264857cbf8f6c54aea566eb6f25452e79d6cd1f5be6d6b071b53
+  block 1   0x9392117a7b2ea2aed7e5ab99abce4f71812dea583f1dd3523b95289512d10ac8
+  block 5   0xe548ed4f722db0bad9cd4dac4275b1a3c99962e57db2a90d5db671df15402cbf
+  block 16  0xad318e786c5ee9b0df384ed4c8448903e0a95b280b8b48dfd24050303a56dc16
+  block 24  0x3fe8bc5cb3258ef46c9fa7e1be6a13435dc4bd842060ffbfc7756a6932973121
+  head = 0x18  syncing = False

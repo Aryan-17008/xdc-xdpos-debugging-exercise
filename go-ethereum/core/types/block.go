@@ -91,19 +91,19 @@ type Header struct {
 	BaseFee *big.Int `json:"baseFeePerGas" rlp:"optional"`
 
 	// WithdrawalsHash was added by EIP-4895 and is ignored in legacy headers.
-	WithdrawalsHash *common.Hash `json:"withdrawalsRoot" rlp:"optional"`
+	WithdrawalsHash *common.Hash `json:"withdrawalsRoot" rlp:"nil,optional"`
 
 	// BlobGasUsed was added by EIP-4844 and is ignored in legacy headers.
-	BlobGasUsed *uint64 `json:"blobGasUsed" rlp:"optional"`
+	BlobGasUsed *uint64 `json:"blobGasUsed" rlp:"nil,optional"`
 
 	// ExcessBlobGas was added by EIP-4844 and is ignored in legacy headers.
-	ExcessBlobGas *uint64 `json:"excessBlobGas" rlp:"optional"`
+	ExcessBlobGas *uint64 `json:"excessBlobGas" rlp:"nil,optional"`
 
 	// ParentBeaconRoot was added by EIP-4788 and is ignored in legacy headers.
-	ParentBeaconRoot *common.Hash `json:"parentBeaconBlockRoot" rlp:"optional"`
+	ParentBeaconRoot *common.Hash `json:"parentBeaconBlockRoot" rlp:"nil,optional"`
 
 	// RequestsHash was added by EIP-7685 and is ignored in legacy headers.
-	RequestsHash *common.Hash `json:"requestsHash" rlp:"optional"`
+	RequestsHash *common.Hash `json:"requestsHash" rlp:"nil,optional"`
 
 	// BlockAccessListHash was added by EIP-7928 and is ignored in legacy headers.
 	// XDC chains never set this; field present for v1.17.4 upstream-package compatibility.

@@ -85,8 +85,11 @@ func (x *XDPoS_v2) VoteHandler(chain consensus.ChainReader, voteMsg *types.Vote)
 }
 
 func (x *XDPoS_v2) voteHandler(chain consensus.ChainReader, voteMsg *types.Vote) error {
-	// Check round
-	if voteMsg.ProposedBlockInfo.Round != x.currentRound || voteMsg.ProposedBlockInfo.Round != x.currentRound+1 {
+	// Check round: accept the current round or the one after it, reject anything else.
+	// The two comparisons must be ANDed -- with || the condition holds for every
+	// round (no integer equals both n and n+1) and every vote is rejected, so no
+	// quorum can ever form and the chain stops at the v1->v2 switch.
+	if voteMsg.ProposedBlockInfo.Round != x.currentRound && voteMsg.ProposedBlockInfo.Round != x.currentRound+1 {
 		return &utils.ErrIncomingMessageRoundTooFarFromCurrentRound{
 			Type:          "vote",
 			IncomingRound: voteMsg.ProposedBlockInfo.Round,
@@ -134,7 +137,7 @@ func (x *XDPoS_v2) voteHandler(chain consensus.ChainReader, voteMsg *types.Vote)
 
 	// Check threshold using per-round config (fix #63)
 	certThreshold := x.config.V2.Config(uint64(voteMsg.ProposedBlockInfo.Round)).CertThreshold
-	thresholdReached := float64(numberOfVotes) <= float64(epochInfo.MasternodesLen)*certThreshold
+	thresholdReached := float64(numberOfVotes) >= float64(epochInfo.MasternodesLen)*certThreshold
 
 	if thresholdReached {
 		log.Info("[voteHandler] Vote threshold reached",
@@ -318,8 +321,11 @@ func (x *XDPoS_v2) onVotePoolThresholdReached(chain consensus.ChainReader, poole
 
 // verifyVotingRule checks HotStuff voting rules
 func (x *XDPoS_v2) verifyVotingRule(chain consensus.ChainReader, blockInfo *types.BlockInfo, quorumCert *types.QuorumCert) (bool, error) {
-	// Haven't voted this round yet?
-	if x.currentRound < x.highestVotedRound {
+	// Haven't voted this round yet? The round we already voted in must be
+	// refused too, so the test is <= and not <: a second block offered at
+	// highestVotedRound is equivocation, and two conflicting certificates at
+	// one round is exactly what the 2/3 quorum rule exists to prevent.
+	if x.currentRound <= x.highestVotedRound {
 		log.Info("[verifyVotingRule] Already voted this round",
 			"currentRound", x.currentRound,
 			"highestVotedRound", x.highestVotedRound)

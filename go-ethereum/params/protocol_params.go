@@ -209,6 +209,23 @@ const (
 
 	P256VerifyGas uint64 = 6900 // secp256r1 elliptic curve signature verifier gas price
 
+	// EIP-8141: Frame Transaction.
+	TxGasEIP8141          uint64 = 12000 // Intrinsic cost of a frame transaction (FRAME_TX_INTRINSIC_COST).
+	FrameTxPerFrameGas    uint64 = 475   // Per-frame cost (FRAME_TX_PER_FRAME_COST).
+	SigGasArbitrary       uint64 = 100   // Per ARBITRARY signature structural validation.
+	SigGasSecp256k1       uint64 = 2800  // Per SECP256K1 signature verification.
+	SigGasP256            uint64 = 6700  // Per P256 signature verification.
+	FrameExpiryDataLength        = 8     // Length of expiry-verifier frame calldata.
+
+	// EIP-8250: keyed nonce gas costs.
+	KeyedNonceAccessCost       uint64 = 12_100 // Per-key cold storage access + write.
+	KeyedNonceFirstUseStateGas uint64 = 97_920 // State gas for a fresh keyed-nonce slot (64 * 1530).
+
+	// EIP-8272 placeholders (recent-root references remain disabled).
+	RecentRootBaseGas       uint64 = 2400
+	RecentRootPerRefGas     uint64 = 2002
+	MaxRecentRootReferences        = 16
+
 	// The Refund Quotient is the cap on how much of the used gas can be refunded. Before EIP-3529,
 	// up to half the consumed gas could be refunded. Redefined as 1/5th in EIP-3529
 	RefundQuotient        uint64 = 2
@@ -225,6 +242,8 @@ const (
 	HistoryServeWindow = 8191 // Number of blocks to serve historical block hashes for, EIP-2935.
 
 	MaxBlockSize = 8_388_608 // maximum size of an RLP-encoded block
+
+	MaxFrames int = 64 // Maximum number of frames per frame transaction (EIP-8141).
 
 	// BALItemCost is the gas-cost divisor for the EIP-7928 block access list
 	// size constraint: bal_items <= block_gas_limit / BALItemCost, where
@@ -287,6 +306,19 @@ var (
 	// EIP-7997 - Deterministic deployment factory (keyless CREATE2 factory)
 	DeterministicFactoryAddress = common.HexToAddress("0x4e59b44847b379578588920cA78FbF26c0B4956C")
 	DeterministicFactoryCode    = common.FromHex("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3")
+
+	// EIP-8141 - Frame Transaction
+	FrameEntryPointAddress     = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+	FrameExpiryVerifierAddress = common.HexToAddress("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
+	FrameExpiryVerifierCode    = common.FromHex("60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd")
+
+	// EIP-8250: Keyed nonces gas costs.
+
+	// EIP-8250: protocol-managed keyed nonce storage.
+	NonceManagerAddress = common.HexToAddress("0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7")
+	NonceManagerCode    = common.FromHex("60006000fd")
+	RecentRootAddress   = common.HexToAddress("0x0000000000000000000000000000000000008272")
+	RecentRootCode      = common.FromHex("60006000fd00")
 )
 
 // System log events.

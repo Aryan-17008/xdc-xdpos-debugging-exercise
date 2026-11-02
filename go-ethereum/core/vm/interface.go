@@ -56,6 +56,7 @@ type StateDB interface {
 
 	GetTransientState(addr common.Address, key common.Hash) common.Hash
 	SetTransientState(addr common.Address, key, value common.Hash)
+	ResetTransientStorage()
 
 	SelfDestruct(common.Address)
 	HasSelfDestructed(common.Address) bool
@@ -92,6 +93,7 @@ type StateDB interface {
 	Snapshot() int
 
 	AddLog(*types.Log)
+	TxLogSize() int
 	AddPreimage(common.Hash, []byte)
 
 	Witness() *stateless.Witness

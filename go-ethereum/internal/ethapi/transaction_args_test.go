@@ -38,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/holiman/uint256"
 )
 
 // TestSetFeeDefaults tests the logic for filling in default fee values works as expected.
@@ -419,7 +420,7 @@ func (b *backendMock) Engine() consensus.Engine { return nil }
 func (b *backendMock) CurrentView() *filtermaps.ChainView           { return nil }
 func (b *backendMock) NewMatcherBackend() filtermaps.MatcherBackend { return nil }
 
-func (b *backendMock) HistoryPruningCutoff() uint64 { return 0 }
+func (b *backendMock) HistoryPruningCutoff() uint64       { return 0 }
 func (b *backendMock) HistoryRetention() HistoryRetention { return HistoryRetention{} }
 
 // XDC-specific methods required by the Backend interface.
@@ -428,3 +429,126 @@ func (b *backendMock) GetRewardByHash(hash common.Hash) map[string]map[string]ma
 }
 func (b *backendMock) BlockChain() *core.BlockChain               { return nil }
 func (b *backendMock) SnapHealStatus() *core.SnapHealStatusFields { return nil }
+
+// TestFrameTxArgsDefaults verifies that TransactionArgs with EIP-8141 frame
+// fields defaults and converts into a valid frame transaction: explicit
+// sender, keyed nonce defaulting to the legacy domain, and exemption from
+// the to/data/gas rules of the other transaction types.
+func TestFrameTxArgsDefaults(t *testing.T) {
+	t.Parallel()
+
+	b := newBackendMock()
+	if err := b.setFork("london"); err != nil {
+		t.Fatal(err)
+	}
+	sender := common.HexToAddress("0x1111")
+	frames := []types.Frame{{
+		Mode:     types.FrameModeSender,
+		GasLimit: 21000,
+		Value:    uint256.NewInt(1),
+	}}
+
+	// Minimal frame args: frames + fees only; sender, nonce domain and
+	// chain id are all defaulted.
+	args := &TransactionArgs{
+		From:                 &sender,
+		Frames:               &frames,
+		MaxFeePerGas:         (*hexutil.Big)(big.NewInt(100)),
+		MaxPriorityFeePerGas: (*hexutil.Big)(big.NewInt(2)),
+	}
+	if err := args.setDefaults(context.Background(), b, sidecarConfig{}); err != nil {
+		t.Fatalf("setDefaults: %v", err)
+	}
+	if args.Sender == nil || *args.Sender != sender {
+		t.Fatalf("sender default: got %v want %v", args.Sender, sender)
+	}
+	if len(args.NonceKeys) != 0 {
+		t.Fatalf("nonceKeys default: got %v want empty legacy domain", args.NonceKeys)
+	}
+	if args.NonceSeq == nil || uint64(*args.NonceSeq) != 0 {
+		t.Fatalf("nonceSeq default: got %v want pool nonce 0", args.NonceSeq)
+	}
+	if args.To != nil {
+		t.Fatal("to must stay unset for frame transactions")
+	}
+
+	tx := args.ToTransaction(types.DynamicFeeTxType)
+	if tx.Type() != types.FrameTxType {
+		t.Fatalf("type: got %d want frame (0x06)", tx.Type())
+	}
+	ftx := tx.GetFrameTx()
+	if ftx == nil {
+		t.Fatal("GetFrameTx nil")
+	}
+	if ftx.Sender != sender {
+		t.Fatalf("tx sender: got %s want %s", ftx.Sender, sender)
+	}
+	if len(ftx.Frames) != 1 || ftx.Frames[0].GasLimit != 21000 {
+		t.Fatalf("frames lost in conversion: %+v", ftx.Frames)
+	}
+	if ftx.BlobFeeCap == nil {
+		t.Fatal("blobFeeCap must default to non-nil zero for frame txs")
+	}
+	if err := ftx.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+// TestFrameTxArgsRejectsLegacyFields verifies the top-level fields of the
+// other tx types are rejected for frame transactions instead of being
+// silently dropped.
+func TestFrameTxArgsRejectsLegacyFields(t *testing.T) {
+	t.Parallel()
+
+	b := newBackendMock()
+	if err := b.setFork("london"); err != nil {
+		t.Fatal(err)
+	}
+	sender := common.HexToAddress("0x1111")
+	frames := []types.Frame{{Mode: types.FrameModeSender, GasLimit: 21000}}
+	to := common.HexToAddress("0x2222")
+	data := hexutil.Bytes{0x01, 0x02}
+
+	for name, mutate := range map[string]func(*TransactionArgs){
+		"gasPrice":  func(a *TransactionArgs) { a.GasPrice = (*hexutil.Big)(big.NewInt(5)) },
+		"to":        func(a *TransactionArgs) { a.To = &to },
+		"data":      func(a *TransactionArgs) { a.Data = &data },
+		"input":     func(a *TransactionArgs) { a.Input = &data },
+		"no-sender": func(a *TransactionArgs) { a.From = nil },
+	} {
+		args := &TransactionArgs{
+			From:                 &sender,
+			Frames:               &frames,
+			MaxFeePerGas:         (*hexutil.Big)(big.NewInt(100)),
+			MaxPriorityFeePerGas: (*hexutil.Big)(big.NewInt(2)),
+		}
+		mutate(args)
+		if err := args.setDefaults(context.Background(), b, sidecarConfig{}); err == nil {
+			t.Fatalf("%s: expected setDefaults error", name)
+		}
+	}
+}
+
+// TestFrameTxArgsMaxFrames verifies the DoS cap on the frame count.
+func TestFrameTxArgsMaxFrames(t *testing.T) {
+	t.Parallel()
+
+	b := newBackendMock()
+	if err := b.setFork("london"); err != nil {
+		t.Fatal(err)
+	}
+	sender := common.HexToAddress("0x1111")
+	frames := make([]types.Frame, params.MaxFrames+1)
+	for i := range frames {
+		frames[i] = types.Frame{Mode: types.FrameModeSender, GasLimit: 21000}
+	}
+	args := &TransactionArgs{
+		From:                 &sender,
+		Frames:               &frames,
+		MaxFeePerGas:         (*hexutil.Big)(big.NewInt(100)),
+		MaxPriorityFeePerGas: (*hexutil.Big)(big.NewInt(2)),
+	}
+	if err := args.setDefaults(context.Background(), b, sidecarConfig{}); err == nil {
+		t.Fatalf("expected error for %d frames (max %d)", len(frames), params.MaxFrames)
+	}
+}
