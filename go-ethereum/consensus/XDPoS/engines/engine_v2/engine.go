@@ -33,10 +33,11 @@ import (
 
 const (
 	// Cache sizes
-	InMemorySnapshots    = 128
-	InMemorySignatures   = 4096
-	InMemoryEpochs       = 10
-	InMemoryRound2Epochs = 100
+	InMemorySnapshots       = 128
+	InMemorySignatures      = 4096
+	InMemoryEpochs          = 10
+	InMemoryRound2Epochs    = 100
+	InMemoryProposedHeaders = 1024 // ~34 min of 2s blocks; covers the syncer follow-up window
 
 	// Pool hygiene
 	PoolHygieneRound = 10
@@ -62,6 +63,12 @@ type XDPoS_v2 struct {
 	epochSwitches        *lru.Cache[common.Hash, *types.EpochSwitchInfo]
 	verifiedHeaders      *lru.Cache[common.Hash, struct{}]
 	round2epochBlockInfo *lru.Cache[types.Round, *types.BlockInfo]
+	// proposedHeaders dedups ProposedBlockHandler invocations for the same
+	// header hash: the NewBlock gossip path and the xdcSyncer batch-import
+	// bookkeeping (eth/sync_xdc.go) BOTH call HandleProposedBlock for the same
+	// imported block, and the second call used to run the whole decode +
+	// processQC + vote-rule path just to hit the already-voted refusal.
+	proposedHeaders *lru.Cache[common.Hash, time.Time]
 
 	// Signing
 	signer   common.Address
@@ -169,6 +176,7 @@ func createEngine(chainConfig *params.ChainConfig, db ethdb.Database, minePeriod
 		snapshots:            lru.NewCache[common.Hash, *SnapshotV2](InMemorySnapshots),
 		epochSwitches:        lru.NewCache[common.Hash, *types.EpochSwitchInfo](InMemoryEpochs),
 		round2epochBlockInfo: lru.NewCache[types.Round, *types.BlockInfo](InMemoryRound2Epochs),
+		proposedHeaders:      lru.NewCache[common.Hash, time.Time](InMemoryProposedHeaders),
 
 		timeoutWorker: timeoutTimer,
 		BroadcastCh:   make(chan interface{}),

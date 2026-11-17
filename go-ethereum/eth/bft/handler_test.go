@@ -10,8 +10,10 @@
 package bft
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
@@ -290,5 +292,83 @@ func TestTableDriven_BFT(t *testing.T) {
 				t.Errorf("expected handler to be called")
 			}
 		})
+	}
+}
+
+// --- echo-dedup tests (2026-11-03 reorg-storm fix) ---
+
+// TestSeenCache_DupeDropped: a second dispatch of the same vote/timeout/
+// syncInfo must not reach the engine handlers again — that re-dispatch is
+// the echo loop that amplified consensus traffic on the devnet.
+func TestSeenCache_DupeDropped(t *testing.T) {
+	b, eng := newTestBfter()
+
+	v := newVote(20)
+	if err := b.Vote("peer1", v); err != nil {
+		t.Fatalf("first vote dispatch: %v", err)
+	}
+	if err := b.Vote("peer2", v); err != nil {
+		t.Fatalf("duplicate vote dispatch: %v", err)
+	}
+	if eng.votesCalled != 1 {
+		t.Errorf("expected VoteHandler called once (dupe dropped), got %d", eng.votesCalled)
+	}
+
+	to := newTimeout(21)
+	if err := b.Timeout("peer1", to); err != nil {
+		t.Fatalf("first timeout dispatch: %v", err)
+	}
+	if err := b.Timeout("peer2", to); err != nil {
+		t.Fatalf("duplicate timeout dispatch: %v", err)
+	}
+	if eng.timeoutsCalled != 1 {
+		t.Errorf("expected TimeoutHandler called once (dupe dropped), got %d", eng.timeoutsCalled)
+	}
+
+	si := newSyncInfo(22)
+	if err := b.SyncInfo("peer1", si); err != nil {
+		t.Fatalf("first syncInfo dispatch: %v", err)
+	}
+	if err := b.SyncInfo("peer2", si); err != nil {
+		t.Fatalf("duplicate syncInfo dispatch: %v", err)
+	}
+	if eng.syncInfosCalled != 1 {
+		t.Errorf("expected SyncInfoHandler called once (dupe dropped), got %d", eng.syncInfosCalled)
+	}
+}
+
+// TestSeenCache_DistinctPass: distinct messages must all reach the engine.
+func TestSeenCache_DistinctPass(t *testing.T) {
+	b, eng := newTestBfter()
+	for i := 0; i < 5; i++ {
+		v := newVote(types.Round(30 + i))
+		v.Signature = types.Signature([]byte{byte(i), 1, 2, 3, 4})
+		if err := b.Vote("peer1", v); err != nil {
+			t.Fatalf("vote %d dispatch: %v", i, err)
+		}
+	}
+	if eng.votesCalled != 5 {
+		t.Errorf("expected 5 distinct votes through, got %d", eng.votesCalled)
+	}
+}
+
+// TestSeenCache_Eviction: once maxSize is exceeded, expired entries are
+// swept and the same hash can be marked again.
+func TestSeenCache_Eviction(t *testing.T) {
+	c := newSeenCache(50*time.Millisecond, 4)
+	h := common.HexToHash("0x1")
+	if !c.mark(h) {
+		t.Fatal("first mark should be new")
+	}
+	if c.mark(h) {
+		t.Fatal("second mark should be duplicate")
+	}
+	time.Sleep(60 * time.Millisecond)
+	// Fill past maxSize to trigger the sweep of the expired entry.
+	for i := 2; i <= 6; i++ {
+		c.mark(common.HexToHash(fmt.Sprintf("0x%d", i)))
+	}
+	if !c.mark(h) {
+		t.Fatal("expired entry should be re-markable after sweep")
 	}
 }

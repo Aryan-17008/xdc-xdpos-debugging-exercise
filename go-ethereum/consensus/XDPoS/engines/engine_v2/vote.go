@@ -207,6 +207,17 @@ func (x *XDPoS_v2) sendVote(chain consensus.ChainReader, blockInfo *types.BlockI
 		GapNumber:         gapNumber,
 	}
 
+	// Latch the round ACTUALLY voted, not x.currentRound at this moment: the
+	// local voteHandler below can complete the QC for this very vote (we may be
+	// the 3rd voter), and processQC → setNewRound advances currentRound before
+	// execution reaches the latch write. Latching the advanced round makes the
+	// one-vote-per-round guard refuse the NEXT round's legitimate candidate —
+	// measured on hegota-20118 2026-11-05 as "Already voted this round
+	// currentRound=R+1" right after casting the QC-completing vote for round R,
+	// starving the R+1 candidate of votes and forcing a 20s timeout cycle.
+	// verifyVotingRule guarantees blockInfo.Round == currentRound at entry.
+	votedRound := blockInfo.Round
+
 	// Process locally
 	if err := x.voteHandler(chain, voteMsg); err != nil {
 		// Fix #1330: do NOT latch highestVotedRound on a locally-dropped vote.
@@ -223,7 +234,13 @@ func (x *XDPoS_v2) sendVote(chain consensus.ChainReader, blockInfo *types.BlockI
 	// Latch the voted round only once the vote is accepted and about to be
 	// broadcast — the one-vote-per-round equivocation guard applies to votes
 	// that can actually reach the network.
-	x.highestVotedRound = x.currentRound
+	log.Debug("[sendVote] latching voted round",
+		"votedRound", votedRound,
+		"currentRoundAfterLocalQC", x.currentRound,
+		"blockHash", blockInfo.Hash.Hex(),
+		"blockNum", blockInfo.Number,
+		"prevHighestVotedRound", x.highestVotedRound)
+	x.highestVotedRound = votedRound
 
 	// Broadcast
 	x.broadcastToBftChannel(voteMsg)
@@ -328,7 +345,10 @@ func (x *XDPoS_v2) verifyVotingRule(chain consensus.ChainReader, blockInfo *type
 	if x.currentRound <= x.highestVotedRound {
 		log.Info("[verifyVotingRule] Already voted this round",
 			"currentRound", x.currentRound,
-			"highestVotedRound", x.highestVotedRound)
+			"highestVotedRound", x.highestVotedRound,
+			"blockHash", blockInfo.Hash.Hex(),
+			"blockRound", blockInfo.Round,
+			"blockNum", blockInfo.Number)
 		return false, nil
 	}
 

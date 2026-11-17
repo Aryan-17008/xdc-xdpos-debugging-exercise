@@ -18,10 +18,60 @@
 package bft
 
 import (
+	"sync"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 )
+
+// seenCache dedups recently-seen BFT messages by hash. Every verified
+// inbound vote/timeout/syncInfo is re-enqueued for broadcast (mirroring
+// upstream XDPoSChain), so without a dedup the same message echoes between
+// fully-meshed nodes until its round goes stale. Measured on the 4-sealer
+// hegota-20118 devnet during a consensus stall: ~700 duplicate vote
+// verifications per second per node, each costing a secp256k1 verify, which
+// delayed fresh consensus messages past their round-validity window and
+// prolonged the stall (2026-11-03 reorg-storm root-cause). The cache bounds
+// both lifetime and size; entries are evicted lazily once maxSize is hit.
+type seenCache struct {
+	mu      sync.Mutex
+	items   map[common.Hash]time.Time
+	maxAge  time.Duration
+	maxSize int
+}
+
+func newSeenCache(maxAge time.Duration, maxSize int) *seenCache {
+	return &seenCache{
+		items:   make(map[common.Hash]time.Time),
+		maxAge:  maxAge,
+		maxSize: maxSize,
+	}
+}
+
+// mark records h and reports whether it was newly seen. A duplicate within
+// maxAge returns false. When the cache exceeds maxSize, entries older than
+// maxAge are swept opportunistically before inserting.
+func (c *seenCache) mark(h common.Hash) bool {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.items[h]; ok {
+		return false
+	}
+	if len(c.items) >= c.maxSize {
+		cutoff := now.Add(-c.maxAge)
+		for k, t := range c.items {
+			if t.Before(cutoff) {
+				delete(c.items, k)
+			}
+		}
+	}
+	c.items[h] = now
+	return true
+}
 
 // maxBlockDist is the maximum allowed backward distance from the chain head.
 // Matches XDPoSChain/eth/bft/bft_handler.go:12.
@@ -74,6 +124,7 @@ type Bfter struct {
 
 	broadcast   BroadcastFns
 	broadcastCh chan interface{}
+	seen        *seenCache
 	quit        chan struct{}
 }
 
@@ -86,6 +137,7 @@ func New(broadcasts BroadcastFns, chain consensus.ChainReader, chainHeight Chain
 		chainHeight: chainHeight,
 		quit:        make(chan struct{}),
 		broadcastCh: make(chan interface{}),
+		seen:        newSeenCache(10*time.Minute, 200_000),
 	}
 }
 
@@ -127,6 +179,15 @@ func (b *Bfter) Vote(peer string, vote *types.Vote) error {
 		"number", vote.ProposedBlockInfo.Number,
 		"round", vote.ProposedBlockInfo.Round)
 
+	// Drop inbound echoes before any verify/re-broadcast work. A given vote
+	// is disseminated by its originator to all peers directly; any later copy
+	// is redundant and only feeds the broadcast echo loop.
+	if b.seen != nil && !b.seen.mark(vote.Hash()) {
+		log.Debug("[Vote] Dropping duplicate vote", "hash", vote.Hash(),
+			"round", vote.ProposedBlockInfo.Round)
+		return nil
+	}
+
 	voteBlockNum := vote.ProposedBlockInfo.Number.Int64()
 	if dist := voteBlockNum - int64(b.chainHeight()); dist < -maxBlockDist || dist > maxBlockDist {
 		log.Debug("Discarded propagated vote, too far away",
@@ -165,6 +226,12 @@ func (b *Bfter) Timeout(peer string, timeout *types.Timeout) error {
 	}
 	log.Debug("Receive Timeout", "timeout", timeout)
 
+	// Echo dedup; see Vote.
+	if b.seen != nil && !b.seen.mark(timeout.Hash()) {
+		log.Debug("[Timeout] Dropping duplicate timeout", "round", timeout.Round)
+		return nil
+	}
+
 	gapNum := timeout.GapNumber
 	if b.epoch > 0 {
 		if dist := int64(gapNum) - int64(b.chainHeight()); dist < -int64(b.epoch)*3 || dist > int64(b.epoch)*3 {
@@ -200,6 +267,12 @@ func (b *Bfter) SyncInfo(peer string, syncInfo *types.SyncInfo) error {
 		return nil
 	}
 	log.Debug("Receive SyncInfo", "syncInfo", syncInfo)
+
+	// Echo dedup; see Vote.
+	if b.seen != nil && !b.seen.mark(syncInfo.Hash()) {
+		log.Debug("[SyncInfo] Dropping duplicate syncInfo")
+		return nil
+	}
 
 	qcBlockNum := syncInfo.HighestQuorumCert.ProposedBlockInfo.Number.Int64()
 	if dist := qcBlockNum - int64(b.chainHeight()); dist < -maxBlockDist || dist > maxBlockDist {

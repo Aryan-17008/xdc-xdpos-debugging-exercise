@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
@@ -547,9 +548,29 @@ func (x *XDPoS_v2) SyncInfoHandler(chain consensus.ChainReader, syncInfo *types.
 }
 
 // ProposedBlockHandler processes a proposed block
-func (x *XDPoS_v2) ProposedBlockHandler(chain consensus.ChainReader, blockHeader *types.Header) error {
+func (x *XDPoS_v2) ProposedBlockHandler(chain consensus.ChainReader, blockHeader *types.Header) (err error) {
 	x.lock.Lock()
 	defer x.lock.Unlock()
+
+	hash := blockHeader.Hash()
+	if _, seen := x.proposedHeaders.Get(hash); seen {
+		// Duplicate invocation for a header we already processed (the NewBlock
+		// gossip path and the xdcSyncer batch-import bookkeeping both call
+		// HandleProposedBlock for the same imported block). Everything the
+		// second call could do — processQC, the vote-rule check, the vote — is
+		// already done and idempotent-guarded; re-running it only burns a
+		// decode + an "Already voted this round" refusal per block.
+		log.Debug("[ProposedBlockHandler] duplicate proposed block, skipping",
+			"hash", hash, "number", blockHeader.Number)
+		return nil
+	}
+	defer func() {
+		// Record only successful processing. An errored call (malformed extra,
+		// processQC failure) must remain retryable by a later invocation.
+		if err == nil {
+			x.proposedHeaders.Add(hash, time.Now())
+		}
+	}()
 
 	// Get QC and round from header
 	quorumCert, round, _, err := x.getExtraFields(chain, blockHeader)
