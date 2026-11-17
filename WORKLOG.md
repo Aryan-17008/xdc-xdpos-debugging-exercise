@@ -397,3 +397,717 @@ New findings today (XDC-fork adaptation gaps, NOT scenario failures):
 State: all planned Phase 3 exercises complete. Network healthy at
 4/4 sealers in agreement. Remaining: decide commit timing with the
 user; plan-doc final pass.
+
+## 2026-11-03 — Reorg storm ROOT-CAUSED + fix implemented (validation pending)
+
+Resumed the hegota-20118 net (4/4 agreement at block 1557), re-ran at
+--verbosity 4, and traced a full stall cycle (rounds 2228-2238). Root cause
+established with on-log evidence, written up in
+`evidence/reorg-storm-rootcause-2026-11-03.md`:
+
+- During stalls the round's block collects only 2/3 votes for 40-80s while
+  ~2,200 duplicate consensus msgs/sec/node echo between the fully-meshed
+  sealers (1.19M "Vote round too old" drops on hg-1 in 28 min). Every
+  duplicate costs a secp256k1 verify.
+- Fresh votes/timeouts are delayed past their exact-round validity window,
+  dropped by the round gate, and never retried (one-shot vote latch) ->
+  QC cannot form -> longer stalls. Self-sustaining loop.
+- NOT a fork regression: upstream XDPoSChain has the identical
+  re-broadcast-without-dedup structure; mainnet tolerates it because
+  healthy 2s rounds kill the echo quickly.
+
+Fix: seen-hash dedup cache in eth/bft/handler.go (Bfter.Vote/Timeout/
+SyncInfo drop duplicates before verify/re-broadcast; 10-min TTL, 200k cap).
+Unit tests added (eth/bft/handler_test.go), package tests green.
+Validation on the live 4-sealer net pending the geth rebuild (background
+build in progress at session end).
+
+State: network still running at DEBUG verbosity with the OLD binary.
+Next: finish build -> run-hegota.sh stop/start -> measure block-time
+distribution + "too old" rate vs the 2026-11-03 baseline -> if clean, run
+the epoch soak for the "N consecutive epochs" Phase 3 item -> report to
+mentor (fix touches consensus transport; upstream-divergent by necessity).
+
+Update same day (post-fix validation): devnet re-ran with the dedup build.
+45/50 blocks at exactly 2s (was ~11-14s avg with 40-80s stalls); "Vote
+round too old" down from ~700/s to ~55 total per node; log volume down
+20-40x; 183/202 QCs in ms. RESIDUAL: ~1 round in 10 still burns a 20s
+timeout cycle — logs show COMPETING MINTS (blocks 1842/1843 each minted
+twice by different sealers ~18s apart, same height different rounds).
+Next investigation: why the first minter's block misses a vote in those
+rounds / whether to suppress minting on stale rounds. Net left RUNNING
+with the fix at DEBUG verbosity, 4/4 lockstep at block 1960.
+
+## 2026-11-05 — Competing-mints residual ROOT-CAUSED and FIXED (vote-latch round skew)
+
+Resumed the hegota-20118 net (down since the Nov 3 session). Verified 4/4
+lockstep (block 4007, identical hash) and that the running binary carried the
+Nov-3 dedup fix.
+
+Measured the residual: last-60-blocks deltas 53x2s + 7x20s (~12% of rounds
+burn a full timeout cycle); 13 reorgs/35min, 12/13 dropped blocks self-minted
+by a local sealer (all four sealers produce them). Forensic detail in
+evidence/competing-mints-forensic-2026-11-05.md (with the instrumented
+capture evidence/node1-debug2-latch-skew-2026-11-05.log).
+
+ROOT CAUSE: sendVote's one-vote-per-round latch wrote x.currentRound AFTER
+the local voteHandler processed the vote. On the QC-completing (3rd) vote,
+voteHandler -> processQC -> setNewRound(R+1) ran before the latch write, so
+the latch recorded R+1 while the vote cast was for R. The guard then refused
+the round-R+1 candidate -> 2 votes -> 20s TC cycle. Matches every observation:
+the "Already voted this round" refusals at currentRound=R+1, the proposer
+refusing to self-vote, 2-of-4 vote splits, competing same-height re-mints
+after TCs, and persistent 1-block self-forks (hg-3's 1d17h-old 6a285c fork).
+
+FIX (vote.go): latch votedRound := blockInfo.Round (== currentRound at
+verifyVotingRule entry) instead of the post-QC x.currentRound. engine_v2
+unit tests pass.
+
+VALIDATION (all 4 sealers on fixed build, restarted 16:08Z): 100/100
+consecutive blocks at exactly 2s; 0 "Already voted" refusals; 0 timeouts;
+1 reorg in the first 30s of catch-up only.
+
+State: net RUNNING (verbosity 3), all nodes fixed build.
+Next: epoch soak for the Phase 3 "N consecutive epochs no stalls" exit
+criterion; then mentor report (dedup fix + latch-skew fix, both
+upstream-divergent by necessity); then consider committing.
+
+Not done: (a) duplicate ProposedBlockHandler per import (syncer goroutine +
+BFT path) — benign, dedupe later; (b) xdcSyncer at-tip never clears
+(syncing=true at lockstep tip) — hygiene; (c) epoch soak; (d) commit timing
+(user decides).
+
+## 2026-11-05 (later) — Queue hygiene while the epoch soak runs
+
+- Duplicate ProposedBlockHandler invocation FIXED: proposedHeaders LRU dedup
+  (1024) in engine_v2.ProposedBlockHandler, short-circuits repeat handling of
+  the same header hash (NewBlock gossip path + xdcSyncer batch bookkeeping both
+  fire per imported block). Errors are NOT cached (retry stays possible).
+  Unit tests: proposed_block_dedup_test.go (2 new, pass; full engine_v2 suite
+  green, gofmt/vet clean). Uncommitted per the no-commit rule.
+- xdcSyncer "at-tip never clears": INVESTIGATED, NOT A DEFECT. phase=FULL_SYNC
+  is the steady-state for --syncmode full (watchdog sync_xdc.go:484-494 only
+  flips TIP_CATCH->AT_TIP and clears XdcBulkSyncMode separately, firing ~90s
+  after tip); heartbeat syncing=true is the maybeSync single-flight flag
+  sampled mid-round; eth_syncing RPC correctly returns false (verified live).
+  Evidence file corrected.
+- Fork-gating memo written: evidence/fork-gating-decision-memo-2026-11-05.md —
+  the port already dispatches block-gate (XDC) vs time-gate (elsewhere) via
+  IsBogotaBlock/IsBogota + chain-type check (config.go:3653-3659); memo frames
+  the four mentor confirmations (Hegotá=Bogota EL, block scheduling,
+  Osaka/Amsterdam ordering, Prague exclusion).
+- Epoch soak RUNNING (evidence/epoch-soak-2026-11-05.csv, proc_3975a5537408).
+
+## 2026-11-05 (Phase 2/4 prep) — everything remaining before Phase 4 drafted
+
+- evidence/phase2-observability-proposal-2026-11-05.md: epoch/round observability
+  (add `round` to RPCMarshalHeaderXDC + GetEpochNumbers RPC via existing engine
+  epoch-switch data; conformance = checkpoint-hash agreement) + canonical
+  type-0x06 tx-JSON shape (replaces legacy v/r/s view; round-trip requirement;
+  shared-vector additions).
+- evidence/phase4-activation-rollback-plan-2026-11-05.md: activation config
+  (bogotaBlock scheduling rule, prerequisite forks, Prague exclusion,
+  blobSchedule) + rollback plan (pre-activation patch/move, post-activation
+  Case A downgrade / Case B emergency fork + resync recovery) + dry-run recipe.
+  Flags the sealer-rejoin rewind-past-finalized quirk as a must-fix/must-mitigate
+  before mainnet activation.
+- Plan docx updated (evidence/update-plan-doc-2026-11-05.py, verified by
+  re-extraction): storm bullet resolved with both root causes; observability
+  bullet points at the proposal; 2026-11-05 status block added; Phase 0
+  "block vs timestamp gating" TICKED (decision made + memo; mentor sign-off
+  item stays open). Phase 3 epoch item + all Phase 4 items stay unticked until
+  the soak passes and drafts are reviewed.
+- Mentor report draft references all new docs; soak-result line still pending.
+- Soak: evidence/epoch-soak-2026-11-05.csv still accumulating, counters frozen
+  at the catch-up values (1 reorg/1 timeout in first 30s only).
+
+## 2026-11-05 (close-out) — PHASE 3 EXIT CRITERION PASSED
+
+Epoch soak complete (evidence/epoch-soak-2026-11-05.csv): 2994 blocks,
+heights 4855->7849, wall 109 min, epochs 5-8 spanned. Clean-signal counters:
+1 timeout + 1 reorg TOTAL, both at 16:08:19 (first 30s after restart, the
+catch-up transient); zero stalls in the remaining ~107 min. Node1 mint-pair
+analysis: 844 inter-mint intervals, avg 2.163s/round, 1 outlier — uniform
+rounds, no bimodal 20s pattern (pre-fix: 7x20s per 60 blocks). Final lockstep:
+4/4 identical tip hash 0x9bb209e8... at height 0x1f11 (7953). Epochs 6 and 7
+fully contained in the window; 5 and 8 partial at boundaries; all clean.
+
+Plan docx ticked (evidence/tick-epoch-item-2026-11-05.py, verified): Phase 3
+"N consecutive epochs with full validator agreement" now carries the PASS
+record. Storm bullet updated from "soak launched" to "PASSED".
+
+Mentor report draft finalized except sending (evidence/mentor-report-draft-
+2026-11-05.md): both consensus fixes with evidence, divergence rationale,
+prep-doc references, soak result, open questions.
+
+Net STILL RUNNING (all 4 sealers, fixed build) — leave it up for the mentor
+review or Phase 4 dry-run unless told otherwise.
+
+State of the world vs phases: Phase 0 done except mentor sign-off; Phase 1
+done; Phase 2 prep docs drafted (implementation awaits client-matrix
+decision); Phase 3 DONE (exit criterion passed 2026-11-05); Phase 4 prep
+drafts done — activation itself gated on mentor sign-off + client matrix +
+user's commit decision.
+
+Uncommitted (per the commit-gate rule): eth/bft/handler.go(+test),
+engine_v2 vote.go/utils.go/engine.go, proposed_block_dedup_test.go,
+WORKLOG.md, run-hegota.sh, plan docx, all evidence/.
+
+## 2026-11-06 — Net restart + resume
+
+Net was found DOWN (0 geth, RPCs dead — stopped some time after the
+2026-11-05 close-out). Restarted via run-hegota.sh; all 4 sealers caught
+up and locked: 4/4 at height 9482, identical tip hash
+0x17825faf...60e9 on ports 8711-8714, fixed build from disk.
+
+## 2026-11-06 (later) — PHASE 4 DRY-RUN PREP STARTED
+
+Agreed plan for the day: execute the Phase 4 pre-activation dry run from
+evidence/phase4-activation-rollback-plan-2026-11-05.md §3 (local lab work;
+actual activation config publication stays gated on mentor sign-off +
+client matrix). Gated items NOT started.
+
+Prepared so far:
+- mk-dryrun-genesis.py: cloned genesis/hegota-dryrun.json from
+  hegota-20118 with ONLY bogotaBlock changed 0 -> 1800 (2 epochs; gate at
+  ~60 min at 2s/blk). Verified: pragueTime absent, shanghai/cancun/osaka/
+  amsterdam times 0, blobSchedule intact.
+- run-dryrun.sh: launcher for the dry-run mesh (bootnode :31601, p2p
+  31611-14, RPC 8721-24, datadirs nodes/dry-1..4, pidfile stop — never
+  pkill, hegota net shares the box). Matrix: dry-1..3 = fork binary,
+  dry-4 = LEGACY composite binary (see below).
+- 4 datadirs initialized from the clone genesis (identical genesis state
+  hash b6826e..), validator keystores copied flat (hg layout).
+
+Legacy binary decision (measured, not assumed): 20aba5c ALREADY contains
+the frame port (commit 16f3833), so it cannot play "pre-upgrade
+validator". True legacy = ee93299 — but it lacks the 2026-11-03/05
+consensus fixes, so a raw baseline build would reintroduce the reorg
+storm and stretch the gate wait. Composite solution: ee93299 + ONLY the
+storm-fix files copied from the working tree (eth/bft/handler.go dedup,
+engine_v2 vote.go latch + exercise fixes, utils.go, engine.go proposed-
+block dedup). Verified ee93299..20aba5c touch nothing else in
+consensus/ or eth/bft except the exercise vote.go fixes, so the
+transplant has no frame-era dependencies. Built at
+~/.hermes/cache/scratch/base20ab (worktree, despite the dir name).
+
+Next: launch dry-run mesh, verify 4-node lockstep pre-gate, run the
+exercise sequence (pre-gate type-6 rejection -> gate inclusion at 1800
+-> Phase 3 scenario replay post-gate -> rollback drill).
+
+## 2026-11-06 (Phase 2 execution) — canonical tx-JSON + observability DONE
+
+Phase 2 moved from prep docs to code. All uncommitted.
+
+1. Canonical type-0x06 tx-JSON (internal/ethapi/api.go): the
+   eth_getTransactionByHash view previously fell through the
+   newRPCTransaction type switch and emitted a legacy shape with v/r/s
+   zeroed and no frames/signatures (and it did not round-trip — the
+   node's own UnmarshalJSON rejected its output). Added the FrameTxType
+   case emitting the proposal-§2 shape: chainId, nonceKeys (omitted =
+   legacy domain), nonceSeq, sender, frames, signatures,
+   recentRootReferences (always emitted; EIP-8272 disabled means the
+   list is empty and Validate requires the field present), fee caps +
+   effective gasPrice when mined; v/r/s/yParity omitted (struct tags
+   gained omitempty — no-op for all other types which always set them).
+   Round-trip now works because UnmarshalJSON's FrameTxType branch
+   already accepted exactly this shape.
+2. Observability (proposal §1): `round` added to live block/header JSON
+   (RPCMarshalHeader, signature now takes the chain config to gate on
+   XDPoS; 3 call sites updated) decoded from the versioned extraData;
+   omitted for v1-format extras. NOTE measured during implementation:
+   RPCMarshalHeaderXDC (where the proposal assumed the XDC fields live)
+   is DEAD CODE on this fork — eth_getBlockByNumber routes through the
+   standard RPCMarshalHeader; the XDC fields validators/validator/
+   penalties are NOT in the live block JSON either. Kept the XDC variant
+   consistent anyway. New RPC eth_getEpochNumbers(blockNumber) ->
+   {epochNumber, epochSwitchBlock, nextEpochSwitchBlock} via the
+   engine's GetCurrentEpochSwitchBlock (same arithmetic the existing
+   GetCheckpointFromEpoch uses).
+3. Tests (internal/ethapi/rpc_frame_tx_test.go, 3 new, all pass):
+   TestFrameTxRPCViewCanonicalShape (legacy + keyed domains: shape
+   assertions + full round-trip through types.Transaction.UnmarshalJSON
+   incl. Validate), TestFrameTxRPCViewPending, TestRPCMarshalHeaderXDCRound
+   (fixture caveat recorded: ExtraFields_v2 with nil QuorumCert does not
+   self-decode — encoder writes 0xc0 for the nil trailing pointer, the
+   reflect decoder wants nil,optional; real headers always carry a QC.
+   Test uses a fully-formed QC.) Regression: internal/ethapi suite shows
+   exactly the 5 pre-existing failures (verified identical via git stash
+   -u baseline run); the WORKLOG's old "4 pre-existing" figure was stale.
+4. Live-verified on hegota hg-1 (relaunched twice via run-one-hegota.sh
+   as the code evolved): eth_getEpochNumbers latest -> epoch 0xd, switch
+   0x2db4, next 0x3138 (900-block epochs, arithmetic checks out); block
+   JSON now carries "round" (block 0x317d -> round 0x3544; rounds exceed
+   heights because TC burns consume rounds). First relaunch proved round
+   ABSENT via the standard path — the live block JSON is RPCMarshalHeader,
+   not RPCMarshalHeaderXDC (measured dead code; see note above). Post-
+   relaunch 4/4 height agreement at 0x3196. hg-2..4 still run the older
+   binary; their JSON lacks round/epoch RPCs until relaunched (purely
+   presentational — same chaindata, same consensus).
+
+5. Shared vectors extended (evidence/golden-vectors.json, backup .bak):
+   new cmd/vectorjson decodes each replayable vector's rawTx (hash-verified
+   against the recorded txHash, exits on mismatch), rebuilds the canonical
+   pending RPC view via the new exported ethapi.NewRPCTransactionView, and
+   pins canonicalJson + canonicalJsonSha256 per vector (3 vectors). Meta
+   records the exact serialization rule (Go compact marshal of the pending
+   RPCTransaction view; sha256 over UTF-8 bytes) — the byte-for-byte diff
+   target for matrix clients. Serialization decision recorded: block-context
+   fields (blockHash/blockNumber/blockTimestamp/transactionIndex) stay
+   serialized as null in pending views because two pre-existing tests
+   (TestTransactionBlobTx, TestTransaction_RoundTripRpcJSON) pin that shape;
+   an upstream-alignment omitempty variant was implemented, measured to break
+   exactly those two, and reverted. Flagged as a cross-client spec question
+   for the mentor rather than silently changed.
+   State after regression: internal/ethapi suite = exactly the 5 pre-existing
+   failures; vectors re-pinned and consistent with the reverted source.
+
+6. Phase 2 tasks 4+5 — conformance checker + cross-run report
+   (evidence/phase2-conformance-2026-11-06.md):
+   cmd/conformcheck is an independent EIP-8141 implementation (hand-rolled
+   RLP, spec wire order, no go-ethereum rlp/types on the check path). It
+   replays every replayable vector: independent decode, canonical re-encode
+   byte-identity vs the reference payload, independent keccak256(0x06||
+   payload) vs recorded txHash, receipt-semantics rules (status range,
+   skipped-frame zero-gas + trailing rule, keyed-nonce sentinel, sponsored
+   payer shape), and live receipt diff (status/gasUsed/frameReceipts/payer)
+   for hegota-20118 vectors accepted only >=24 confirmations deep.
+   Cross-run result: 16/16 PASS, exit 0 (both live receipts ~13k deep).
+   Three checker-side format bugs found and fixed during the run (dual-
+   annotated gasUsed strings, symbolic payer, hex-vs-decimal compares) — all
+   checker bugs, none chain bugs. Four spec-clarification candidates for the
+   EIP-8141 draft pin recorded (pending-view null block fields; vector
+   annotation formats; wire corner cases: empty-bytes nil target, omitted-
+   present zero signer, always-present value, payload field order).
+   Honest status: reference-side conformance surface complete; no second
+   validator client exists yet — true state-root identity across clients
+   stays gated on the mentor's client-matrix decision, checker stands in as
+   the matrix's first independent implementation.
+
+## 2026-11-11 — Erigon client-matrix probe (user: "start with erigon")
+
+Verdict: erigon 3.5.2 CAN `init` a custom XDPoS genesis and wires xdpos consensus, but
+CANNOT sync hegota-20118 — its XDC support is pre-London-only. Evidence:
+evidence/erigon-matrix-probe-2026-11-11.md (+ .docx, generator
+evidence/mk-erigon-probe-2026-11-11.py).
+
+Measured chain of facts:
+1. Raw genesis init: erigon hash 0x9bb42bf... vs geth 0xb6826e24... — divergent.
+2. Root cause part 1 (OUR bug, cross-client hazard): the fork injects TWO accounts at
+   genesis (core/genesis.go hashAlloc/flushAlloc): NonceManager
+   0x8250968c...e51cB7 (nonce 1, code 0x60006000fd) AND FrameExpiryVerifier
+   0x81413f0c...fFfF (nonce 1, code 0x60083614600a57...5ffd). Neither is in the JSON.
+   Adding BOTH to genesis/hegota-20118-erigon.json → genesis stateRoot matches geth
+   EXACTLY (0xc5501955...955c).
+3. Root cause part 2 (erigon-side wall): even with state parity, erigon's genesis
+   header hash = 0x0b60adf6... ≠ geth 0xb6826e24... — erigon writes baseFee 0 vs geth
+   1 gwei and omits withdrawalsRoot/parentBeaconBlockRoot (XDC header type recognized:
+   validators/validator/penalties present in its block JSON). Its embedded chainspecs
+   (xdc.json, xdc-devnet5151.json, net5050/5151/5152 — extracted from binary rodata)
+   ALL stop at berlinBlock. Our chain activates shanghai→amsterdam from genesis.
+4. Live sync attempt: parks at "[2/8 Headers] Waiting for headers from=0
+   hash=0x0b60adf6..." — requests by its own unknown genesis hash. Secondary peering
+   note: erigon's eth/100 (XDC) server discovers via discv5; geth bootnode serves
+   discv4; admin_addPeer from the geth side did not connect within 20s (moot while
+   the hash wall stands).
+5. Native control: `erigon --chain xdc-devnet5151` boots clean
+   (Engine: xdpos(period=2, epoch=900, gap=450), genesis 0x11b449ad...) — the XDC
+   support is genuine, just pre-London.
+6. The binary is a devel build with an XDC patch set NOT in upstream
+   erigontech/erigon release/3.5 (chainspecs absent there).
+
+Net for the mentor: erigon port = fork schedule + extended XDC header + 8141 frames
+in erigon's Go tree (the "weeks" estimate, now evidence-backed). Immediate cheap spec
+fix regardless of matrix choice: materialize the two injected accounts in the
+published genesis JSON so any foreign client can reproduce genesis state.
+
+Housekeeping: hegota net running (4 sealers, started today; dry-run mesh torn down
+before it). Erigon nodes all stopped; nodes/erigon-1 datadir kept (never synced,
+deletable). Parallel agent updated the xdc-xdpos-lab skill (client-matrix.md,
+SKILL.md) mid-session with erigon onboarding; reconciled with these measurements —
+the skill now carries both accounts and the sync-wall result.
+
+Not yet done (next session candidates): besu/reth on a pre-London clone of the devnet
+(cheapest remaining matrix candidate); or the Phase 4 dry-run re-init sequence
+(blocked earlier by stale dry datadirs + legacy-init question).
+
+## 2026-11-12 — Phase 4 dry run, day 2
+
+Mesh state at resume: hegota net (8711-8714) running since Nov 11 at ~32.5k;
+dry net relaunched 13:59 with 4 fork sealers (SEALERS="1 2 3 4", DRY4_BIN
+default = fork binary — legacy dry-4 dropped: the legacy composite cannot boot
+a fork-initialized datadir and cannot legacy-init the fork-ordered genesis; no
+follower). Chain re-inited fresh at 13:59:18 (genesis hash b6826e..bbf1a0).
+
+DONE — pre-gate type-0x06 rejection (evidence/phase4-pregate-rejection-2026-11-12.md):
+at block 752, all 3 replayable golden vectors' rawTx rejected on ALL 4 sealers
+with "transaction type not supported: type 6 rejected, pool not yet in Bogota";
+txpool holds only XDPoS protocol vote traffic (0-wei 200k-gas txs to 0x89), no
+type-6 present. PASS.
+
+DONE — funding leg for gate inclusion: new driver go-ethereum/cmd/fundaddr
+(plain raw EIP-155 transfer, waits for >=2-conf canonical re-fetched receipt).
+Prefund key 6fad..a51 (0xA51E..11eB) -> 1 ETH to golden-vector sender
+0x7a41..7D9d, tx 0x15183c88..011347e4 canonical at block 955.
+
+## 2026-11-12 — Phase 4 dry run, day 2 (reth probe findings)
+
+RETH PROBE (xdc-reth 2.2.0, mentor harness bin/reth/Linux-x86_64/xdc-reth,
+devel build 2026-07-30 with a DEEP XDC port — crates/xdc/node with XDPoS V1+V2
+engine, BFT p2p transport eth/100/XDPOS2, epoch/round/QC producer, canonical-
+parity markers vs geth-xdc; far deeper than erigon's pre-London support):
+
+1. Custom chainspec: `xdc-reth init --chain genesis/hegota-20118-erigon.json`
+   works; XDPoS config fully parsed (v2 switchBlock 0, epoch 900, period 2,
+   4 validators seeded). Genesis STATE parity at account level: prefund
+   balance exact, NonceManager present (nonce 1) — the erigon-variant JSON
+   (both injected accounts materialized) is required; plain JSON gives a
+   different hash (reth does not inject them).
+2. Genesis HEADER hash diverges: reth 0xca0763dd... vs geth 0xb6826e24....
+   Not baseFee (geth genesis header: baseFee 1 gwei + withdrawalsRoot
+   0x56e81f17.. + parentBeaconBlockRoot 0x0; reth ignores baseFeePerGas in
+   JSON). Exact differing field undetermined — reth db CLI key scheme is
+   fork-custom (Headers keyed by u64 pair, undecoded), needs reth-side header
+   dump. Same category as erigon part 2; more likely fixable since the port
+   is active development.
+3. P2P: does NOT connect to geth-xdc peers. CLI --bootnodes lands as
+   "num_bootnodes=0" in the xdc discv4 layer (flag not wired into
+   xdc::network); admin_addPeer accepted on BOTH sides but zero TCP sessions
+   (no SYN-SENT, 0 peers after minutes, 4 real trusted-peers also silent).
+   Same signature as the erigon peering note — consistent hypothesis:
+   geth-xdc's devp2p/RLPx handshake is not completed by either foreign
+   client. Verbose (-vvv) session test pending; RAM is tight (1.8G free).
+4. Consensus boots correctly from our chainspec (V2 enabled, validators=4,
+   FCU feeder + pull-based sync driver spawn).
+
+Datadirs nodes/reth-{1,2,3,4} (init experiments; reth-4 = boot node, HTTP
+8731, p2p 31651, log nodes/hg-logs/reth-probe-2026-11-12.log). Genesis
+variants: hegota-20118-reth.json (= erigon variant + ignored baseFeePerGas).
+
+UPDATE 2026-11-12 ~15:35 IST — reth probe COMPLETE (evidence/reth-matrix-probe-
+2026-11-12.md + .docx, generator mk-reth-probe-2026-11-12.py, re-extraction
+verified 5/5 headings, 13/13 bullets, 6/6 numbered):
+(1) genesis header divergence ROOT-CAUSED at field level — reth omits
+baseFeePerGas (geth 1 gwei), withdrawalsRoot (empty-trie root), and
+parentBeaconBlockRoot (0x0) that geth-xdc writes post-shanghai/cancun; every
+other field byte-identical (extraData compared full-length, stateRoot
+identical 0xc5501955..). Fork-schedule/header-layout gap in the port, not
+chainspec-fixable.
+(2) P2P wire VERIFIED COMPATIBLE: throwaway geth-xdc at --verbosity 4 dialed
+xdc-reth — RLPx + Hello/cap negotiation succeed ("Adding p2p peer
+name=reth/v0.3.1"), failure is exactly "Ethereum handshake failed: genesis
+mismatch ca07.. != b6826e..". The live-net peering wall = eth-subprotocol
+genesis-hash rejection, NOT a wire problem. Verdict: reth is the closest
+matrix candidate; sync wall is ONE root cause, days-scale port effort
+(header layout + fork schedule), vs erigon's weeks.
+(3) Observability gap: release build emits no DEBUG (-vvv and RUST_LOG both
+silent) — needs port team's debug build.
+Wireprobe + reth processes stopped after capture; datadirs kept.
+
+IN FLIGHT — gate watcher running (background, notifies at block >= 1800). At
+gate: resubmit vector rawTx 0x74145b4c..6b2ef0 -> must be included; then
+nonce-slot + replay-rejection checks; then Phase 3 replay post-gate; then
+rollback drill. reth matrix probe queued after (binary already in mentor
+harness bin/reth/, no download needed).
+
+UPDATE 2026-11-12 ~15:20 IST — GATE INCLUSION PASS. gatesubmit fired at 1800
+but vector[0] rawTx is chainId 1337 (the geth --dev vector — pool gate fires
+before chain-id check, so the pre-gate rejection evidence stands). Instead ran
+cmd/keyede2e natively on the dry net (chainId 20118): keyed frame tx
+0x799153f2..4a5ba8 mined block 1831 status=1 gasUsed=130850 (exact hegota
+value), nonce slot sentinel written, replay rejected, canonical re-fetch held.
+Evidence file updated (phase4-pregate-rejection-2026-11-12.md updates 1-2).
+The 1 ETH funding to vector[0]'s sender 0x7a41..7D9d is moot but harmless.
+
+UPDATE 2026-11-12 ~16:45 IST — PHASE 3 REPLAY ON DRY NET: BLOCKED by reorg
+storm; four real findings + driver hardening. Kept uncommitted.
+
+Findings (all measured, in order of discovery):
+
+1. **Receipt JSON `contractAddress: null` on non-creation txs**
+   (internal/ethapi/api.go:1692 writes the field only for creations). The
+   phase3e2e receipt struct used a value `common.Address` whose custom
+   unmarshaler rejects null; the error was unchecked, so waitReceipt saw
+   Status=0 and spun silently. Fixed driver-side (pointer type + nil check).
+   Cross-client note: the fork's conditional shape is a spec-clarification
+   item — erigon/reth emit the zero address here. Golden-vector replay
+   tooling that parses receipts will hit this.
+
+2. **APPROVE is invalid in legacy-tx context on current binaries.**
+   opApprove (core/vm/instructions_frame.go:58) returns ErrInvalidOpCode when
+   evm.FrameCtx == nil, and state_transition.go sets FrameCtx only in the
+   frame-tx path. Any value transfer TO a contract whose runtime contains
+   0xaa reverts with all gas consumed. Verified on BOTH nets with the Nov-6
+   binary via debug_traceCall against the Nov-2 approver contract
+   (0x868277d1.. on hegota) and the dry-net one. The Nov-2 hegota phase-3
+   run passed the approver's legacy funding — so older binaries treated
+   legacy txs as degenerate frame txs; the semantics changed between the
+   Nov-2 and Nov-6 builds. MENTOR QUESTION: should legacy txs construct a
+   degenerate FrameCtx (one frame, default key 7)? If not, contracts with
+   APPROVE runtimes are unfundable by plain transfer — needs an EIP-8141
+   spec call.
+
+3. **Sponsor-upfront-check funding trap.** A frame tx that funds an
+   APPROVE-runtime contract cannot work either: the target's APPROVE needs
+   flags=ApprovePayment to be in scope, which makes the (balance-0) target
+   the payer, and the sponsor upfront check (balance read at block assembly)
+   then silently skips the very tx meant to fund it. Two txs lost to this
+   (0x02f91c97.. nonce 6 status 0 was finding 2; 0xacac1e1c.. never mined).
+   WORKAROUND in driver: fund the approver at DEPLOY time (creation runs the
+   init wrapper, not the runtime; deployer's balance covers value+gas).
+
+4. **Dry-net inclusion is a lottery; "eviction" was a lookup artifact.**
+   Block-history check (16:55 IST): blocks are empty from genesis except rare
+   single-tx blocks (955 fundaddr, 1831 gate tx, 2995 keyed e2e — all still
+   canonical). XDPoS vote txs live in the pool permanently (0-price, never
+   mineable) — ~700 pending votes is BASELINE, not a storm. Leaders only
+   sweep a remote tx in rare windows, so 15-min receipt waits are normal
+   here. The "tx vanished from all pools" observations were a
+   txpool_content artifact: keys are CHECKSUMMED addresses and the lookups
+   used lowercase — the txs were pending all along (proved by
+   "replacement transaction underpriced" on re-submit). The reorgs are
+   real (confirmed receipts flip; re-fetch receipts canonically), so the
+   driver's 2-confirm rule plus a re-fetch remains necessary. Harness
+   mitigations that let legs complete during quiet windows: broadcast
+   submits to all 4 sealers, PHASE3_PRICE_GWEI/TIP_GWEI env overrides,
+   2400s receipt deadline, sender funded 2 ETH. Phase-3 replay just needs
+   an inclusion window (auto-fire watcher: launches cmd/phase3e2e at 1000
+   gwei when >=1 of the last 8 blocks carries a tx).
+
+Driver changes (cmd/phase3e2e/main.go, uncommitted): pointer contractAddress,
+multi-node rpcURLs + broadcastRPC + per-node error prints, env gas prices,
+2400s deadline, approver funded at deploy, funding prints, sender funded
+3 ETH (txA sponsor-upfront needs gasLimit x feeCap headroom at high prices).
+cmd/fundaddr + cmd/gatesubmit also uncommitted from earlier today.
+
+## ~17:20 IST PHASE 3 REPLAY ON DRY NET: PASS
+
+Watcher v3 (fundaddr 1000-gwei self-replace as the window trigger) fired the
+moment an inclusion window opened; the run at PHASE3_PRICE_GWEI=300 mined all
+txs in seconds during the window. All three scenarios pass on the dry net
+(log: nodes/dry-logs/phase3-replay-auto2-2026-11-12.log):
+A tx 0x09086d99..d92bad0 blk 6355 — frame receipts [1/100, 1/110932, 0/6,
+2/0], byte-identical to the 2026-11-02 hegota run; B sender delta ==
+sum(sender txs in block); C tx 0x41f2d9a9..0e5106c blk 6359 — payer =
+approver, approver delta == gas x price exactly, sender paid 0. Driver exit
+PHASE3 E2E OK. Evidence: phase4-pregate-rejection-2026-11-12.md Update 3.
+
+Notable: the earlier "stuck nonce-11 wall" had already mined by itself
+(faucet nonce was 13 at run time) — windows do open without intervention,
+just rarely (~3 single-tx blocks in 5900).
+
+Rollback drill: PASS (evidence/phase4-rollback-drill-2026-11-12.md, ~17:35
+IST). Pre-fork binary = base20ab-wt worktree geth (commit ee93299, XDC
+1.17.5-xdc.8; scratch copy was pruned, worktree copy survives — my extra
+worktree legacy-wt-ee93299 was removed again). Keyless node nodes/rollback-
+legacy on http 8761: (1) all 3 golden type-6 vectors rejected at pool with
+plain "transaction type not supported" (no gate code in the pre-fork binary);
+(2) 0 peers forever — dry sealers' handshakes fail genesis mismatch
+b6826e24.. (fork init) != d78e25f7.. (legacy init of the same JSON), so the
+downgraded node is walled out before it could ever reach block 1831. Case B
+demonstrated at both boundaries; coordinated-restart conclusion stands.
+
+UPDATE 2026-11-13 — NEW hg2-2040 NET + 5151-join dead end:
+- User asked for a second lab net on chain id 2040. genesis/hegota-2040.json
+  (hegota-20118 clone, chainId 2040, bogotaBlock 0, fork binary init, same
+  genesis hash b6826e24.. — chainId is not in the genesis-block derivation),
+  fresh datadirs nodes/hg2-1..4 (keystores copied from hg-1..4), launcher
+  ItWorksinMyLocal/run-hegota2.sh (pidfile-scoped stop; bootnode 31701,
+  p2p 31711-14, RPC 8731-34, authrpc 8761-64 — no overlap with hegota or
+  dryrun). VERIFIED 2026-11-13: 4/4 sealing at 2s, hash agreement. Note the
+  ~60-90s v2 round-0 warmup at first launch (head sits at 0-1 while the
+  syncer watchdog clears XdcBulkSyncMode — NOT a stall).
+- The public devnet-5151 join is a DEAD END for now: the 4 masternodes in
+  peers.list/network.env (refreshed 2026-07-21) gave peercount=0 for 10+
+  minutes on every client (oldxdc/geth/xone/geth4) — they appear down or
+  unreachable. The doc placeholder bootnode "enode://REAL1@IP:PORT" CRITs
+  oldxdc/geth/erigon/reth at startup (xone tolerates it but drops
+  --staticpeers: the wrapper receives it, the xone binary command line
+  never carries it, so xone ends with 0 valid peers regardless).
+  Killed; nodes/*-sync datadirs wiped.
+- join.sh gotchas hit: (1) it inits oldxdc/geth/geth4 datadirs ONLY when
+  <datadir>/XDC/chaindata is absent — re-pointing an existing -sync datadir
+  at a different genesis silently keeps the OLD chain; wipe first. (2) its
+  peer harvest sweeps ALL localhost p2p ports, including unrelated nets on
+  other chain ids — the pos-devnet enodes (30303-30305) landed in
+  --staticpeers of the 2040 join; they fail genesis handshake, harmless but
+  noisy. (3) nethermind dist download fails sha256 verification again.
+- USER RAN the 2040 matrix join at 18:30 (./join.sh --genesis
+  genesis/hegota-2040.json --bootnodes "$(cat nodes/hg2-logs/enode.txt)"
+  --client all). All session processes (join wrappers + oldxdc/geth/geth4/
+  erigon/reth binaries) KILLED same evening at user request; nodes/*-sync
+  datadirs hold partial 2040 syncs. NEXT SESSION: restart the 2040 net
+  (./run-hegota2.sh start), wipe the -sync datadirs if a clean matrix run is
+  wanted, re-run the join, then read per-client sync status. pos-devnet
+  (geth+prysm, chain 2040, RPC 8545-47) was LEFT RUNNING — separate project.
+
+UPDATE 2026-11-14 — 2040 MATRIX JOIN, FIRST RESULTS:
+- geth4 (bin/geth4 = FORK BUILD of this repo @20aba5c7): FULLY SYNCED to the
+  2040 net, latest hash identical to sealer (block 1242 0x16094e818a..).
+  Only fork-derived client that can join — expected in hindsight: the fork
+  changed genesis-block derivation, so the sealers' chain has genesis hash
+  b6826e24.. while every foreign client derives something else.
+- geth (official XDC 1.17.5-xdc.8 f39bb076): 0 peers forever — its datadir
+  genesis is d78e25f7.. (legacy derivation), eth-handshake genesis mismatch
+  vs b6826e24.. sealer chain; dials, handshake fails, drops. Same wall class
+  as the rollback-drill legacy binary (Case B).
+- erigon: derives its OWN genesis 0x9bb42bf3.. for the same JSON — walled
+  before sync (its 20118-probe genesis-parity recipe is NOT applied by
+  join.sh's erigon arm).
+- reth: own genesis 0x96f121e9.. — walled.
+- xone: CRIT on plain hegota-2040.json ("missing entry for fork osaka in
+  blobSchedule") — fixed with genesis/hegota-2040-xone.json (osaka+amsterdam
+  blob entries copied from prague; blob params are inert on this net). xone
+  then starts but derives legacy genesis d78e25.. — same handshake wall.
+- besu: join.sh arm arg-parse failure (prints --help, exits) — arm needs a
+  flag fix before it can even start. nethermind: dist download sha256 fail
+  again (needs NETHERMIND_DIST).
+- HEADLINE MATRIX FINDING: on a fork-derived net, ONLY fork-derived clients
+  join. Foreign clients are stopped by the genesis-hash check before any
+  XDPoS-header or frame-tx semantics matter. A TRUE matrix needs a net whose
+  genesis derivation the joiners share — candidates: (a) 4 sealers = bin/geth
+  OFFICIAL XDC 1.17.5 (derives d78e25..; the xone/oldxdc/official-geth family
+  could then join), and erigon/reth still need their 20118-probe parity
+  recipes wired into join.sh. Not started — mentor decision on matrix scope.
+- join.sh still runs; geth (official) relaunched at VERBOSITY=4 then stopped
+  (wall confirmed). oldxdc/erigon/reth wrappers still running (walled, idle).
+
+UPDATE 2026-11-14 (afternoon) — CLASS NET 2040 JOIN ATTEMPT:
+- CONTEXT CORRECTION: skynet ?net=2040 is a LIVE CLASS net (53 nodes,
+  chainHeight 831435, xdc02 producer 0x3f67..76a2). Our private hg2-2040 was
+  an ID collision; pos-devnet skynet agent (record ce9d3f18, mis-registered
+  as "geth-v1.17.3-fullnode-...-mainnet") must NOT report on this shared ID.
+- Class artifacts pulled from github.com/XDCIndia/ItWorksinMyLocal (public):
+  genesis/genesis-2040-upstream.json (OLD-STYLE XDPoS config: all forks
+  BLOCK-gated, no timestamp forks, no blobSchedule, v2 switchBlock 10800,
+  genesis hash 0x8d8ff2e9) and bootnodes/net2040.list (2 live bootnodes,
+  xdc02 @135.181.117.109:35001 + net2040-geth-3599 @65.21.71.4:35090,
+  refreshed 2026-11-13).
+- MESS-UP + FIX: the 12:52 fork-net join (proc_51ca32850de8) was still alive
+  when the 13:26 class-net join started — second instances collided on
+  ports/datadirs/logs; then the 13:25 datadir wipe deleted chaindata out from
+  under the old clients (deleted-inode processes on the fork net). Killed the
+  whole old tree by pid; relaunched erigon/oldxdc/reth clean.
+- CLASS-NET MATRIX RESULTS (~25 min run): geth (official 1.17.5-xdc.8) and
+  xone BOTH connected (2/1 peers) and imported blocks — the old-style XDPoS
+  genesis is mutually derivable, NO genesis wall on this net. erigon derived
+  the CORRECT class genesis (0x8d8ff2e9, parses Engine xdpos period=2
+  epoch=900 gap=450). geth4 (our FORK build) derived b82c88.. ≠ 0x8d8ff2e9
+  for the SAME class genesis — the fork's genesis-derivation divergence is
+  REAL and net-independent: our fork binary can neither join foreign nets
+  nor be joined by foreign clients. besu arm started further than before
+  (JRE ran; earlier it printed --help). nethermind: dist sha256 fail again.
+- KILLED EVERYTHING at 98% disk (2.8G free): growth measured ~2.6G/950blk
+  for xone and 1.2G/950blk for geth (state-history/triedb overhead) — a
+  full sync to 831k blocks cannot fit on this disk for ANY client, let alone
+  8. Sync rate was also ~1.3 blk/min through the saturated class bootnodes
+  (~17 days to tip). NEXT: mentor for a chaindata SNAPSHOT (the practical
+  path to tip), free disk (candidates: nodes/*-sync 3.9G, hg2-* ~1G,
+  pos-devnet 2.4G — user decides), then sync ONE client first (geth or besu,
+  smallest footprint). Dashboard visibility: point the skynet agent at the
+  syncing client once it holds the class genesis (honest "syncing" row), do
+  NOT report private chains on 2040.
+
+## 2026-11-14 (evening) — hg3: the all-client-joinable private net
+
+GOAL: replace the fork-sealed hg2 (which walled every foreign client via the
+fork's genesis-derivation divergence) with a private net every client type
+can derive + join.
+
+DIAGNOSIS CHAIN (three failed starts, each teaching one thing):
+1. Official geth f39bb076 sealers on old-style genesis: attached V1 hooks,
+   miner authorized, fully meshed — ZERO mint attempts in 5 min.
+2. ee93299 base binary (September's own sealer commit!) same result. Reading
+   exercise-logs 09-28 solved it: blocks 1-2 were sealed by legacy1/legacy2 —
+   XDC 2.7.1 (bin/oldxdc). Modern geth evaluates v1 turns ("YourTurn debug")
+   but NEVER seals v1 blocks. Also: A.99.5 guard in eth/sync_xdc.go defers
+   the FULL_SYNC at-tip XdcBulkSyncMode flip while localHead < v2 switchBlock,
+   so modern-geth sealers at genesis height are double-wedged (heartbeat
+   peerAtTip needs a peer ahead >0; headFresh window is 30s; #199 needs
+   cur>0). At height 0 on a fresh net NONE of the ungate paths can fire.
+3. Also fixed on the way: XDC 2.7.1 rejects --allow-insecure-unlock (predates
+   it); its WS defaults to :8546 which collided with pos-devnet — remapped
+   to 8791-4 via --wsaddr/--wsport.
+
+hg3 AS BUILT (run-hg3.sh):
+- Sealers: 4x bin/oldxdc (XDC 2.7.1-stable) on gen-genesis.sh puppeth output
+  genesis/hg3-20118.json (old-style, 4 hg sealers, chainId 20118,
+  v2 switchBlock 900, epoch 900 — September-proven values; gen-genesis warns
+  epoch != 900 freezes legacy at first checkpoint).
+- genesis hash 0x51f75b97a197..; ports bootnode 31901 / p2p 31911-14 /
+  RPC 8771-74 (old-style --rpc) / ws 8791-4; pidfile stop.
+- The on-disk genesis/genesis-20118.json is a RE-STAMPED HYBRID
+  (configure-exercise-net re-stamps extraData but NOT the BlockSigners
+  contract storage) — do not seal on it; gen-genesis.sh output is the fix.
+  NOTE: gen-genesis.sh overwrote genesis/genesis-20118.json with the fresh
+  consistent copy (it saves genesis.json + a per-network copy under the same
+  name) — the stale hybrid content is gone from the working tree.
+
+JOIN MATRIX vs hg3 (datadir nodes/<client>-hg3):
+- geth (official)     : PASS — at tip through v1 AND v2.
+- oldxdc              : PASS — at tip through v1 AND v2.
+- xone (v1.4.7)       : PASS — at tip; DOUBLES as the modern-protocol bridge
+                        (enode in nodes/hg3-logs/bridge-bootnodes.txt).
+- erigon (v3.5)       : PASS via bridge — CANNOT sync from legacy sealers
+                        (they speak eth/66-era; erigon v3 needs newer); with
+                        the xone bridge enode added to --bootnodes it synced
+                        to tip. "[p2p] No GoodPeers" = this symptom.
+- reth (xdc-reth 2.2) : PARTIAL — syncs (XdcSyncDriver, codefix15 keepalive)
+                        but slowly; LOG SHOWS "self-mined block canonized"
+                        for a non-validator key — investigate before
+                        trusting its view. Port note: join.sh BLANKS the PORT
+                        env (line ~194); use the --port flag (reth default
+                        31913 collided with hg3's sealer band).
+- besu (XDC besu fork): PARTIAL — full-sync import reached 570 then stalled
+                        (15:09, no log since; JVM alive; BlockedThreadChecker
+                        warnings on this loaded box). Needs a dedicated look.
+- nethermind          : OUT — dist download from xdc.network failed the
+                        recorded sha256 AGAIN; script now demands
+                        NETHERMIND_DIST=/path/to/dist (local build).
+- geth4 (fork 20aba5c) : Walled as expected — derives d46487.. ≠ 51f75b97..
+                        for the SAME genesis. Fork genesis-derivation
+                        divergence confirmed net-independent (3rd net).
+
+V2 SWITCH OBSERVED LIVE (~15:20): sealers crossed 900 and ran v2 BFT
+("Successfully processed the vote and produced QC! QcRound=20 QcNumOfSig=3").
+All four PASS clients imported post-900 v2 blocks and agreed hash-for-hash
+on the latest v2 block (0xde03ce21bac1.. across sealer/geth/xone/erigon).
+TRANSIENT same-height sibling hashes at the RPC between v1 blocks are
+normal re-proposal, not a fork — always re-query before concluding split.
+
+DISK: 2.8G free at last check (98%) with 6 client chains + pos-devnet + JVMs
+running. hg3 chains grow ~0.7G/950blk (geth) — fine short-term; do NOT leave
+this running unattended past ~1 day without a disk check.
+
+NEXT: besu stall, reth self-mining, nethermind dist build (or document out),
+join.sh fixes (PORT-env blanking is by design; besu/reth p2p default bands
+overlap validator 319xx bands — document or widen), then the class-net sync
+decision (still mentor-blocked), then codebase pass + docs.
+
+## 2026-11-14 (close) — session shutdown state
+
+STOPPED for the night with disk at 99% (1.6G free). Still running: hg3 sealers 1-4
+only (chain ~3052, negligible growth) + both skynet agent containers. Stopped: all
+hg3 join clients (geth/oldxdc/xone/erigon), besu (stalled anyway), reth (suspect
+self-mining), geth4 (walled), and the class-2040 geth sync node (geth-2040, was at
+~4542/836155; datadir nodes/geth-2040 PRESERVED — relaunch command below).
+
+CLASS-2040 DASHBOARD: node registered + heartbeating via legacy /nodes/register
+endpoint (the /nodes/identify path now schema-rejects network=chain-2040;
+enum is mainnet|apothem|devnet — the 53 class records predate the validation).
+Record: ace6651d-7e3d-4bd4-9f79-08ff74b9a24b, credentials pinned in
+ItWorksinMyLocal/nodes/skynet-node-id-geth2040, agent container
+xdc-skynet-agent-2040 (patched script skynet-agent-2040.sh at repo root — adds
+COINBASE_OVERRIDE because the XDC geth fork serves no eth_coinbase; join.sh geth
+arm patched to add miner namespace + --miner.etherbase, ETHERBASE env override).
+While geth-2040 is stopped the row goes stale — restart the node and heartbeats
+resume automatically. join.sh port notes: defaults collide with other live join
+clients/sealers — the class-2040 instance needs explicit --port/--rpcport/--wsport
+/--authrpc-port (32223/10775/10776/10765).
+
+RELAUNCH geth-2040:
+cd ~/xdc-xdpos-debugging-exercise/ItWorksinMyLocal && BOOTNODES=$(grep '^enode://' bootnodes/net2040.list | tr '\n' ',' | sed 's/,$//') && (./join.sh --genesis genesis/genesis-2040-upstream.json --bootnodes "$BOOTNODES" --client geth --datadir nodes/geth-2040 --port 32223 --rpcport 10775 --wsport 10776 --authrpc-port 10765 > nodes/geth-2040.join.log 2>&1 &)
+
+hg3 join clients resume: ./join.sh --genesis genesis/hg3-20118.json --bootnodes
+"$(cat nodes/hg3-logs/bridge-bootnodes.txt)" --client <c> --datadir nodes/<c>-hg3
+(xone first — it is the erigon/besu bridge).
