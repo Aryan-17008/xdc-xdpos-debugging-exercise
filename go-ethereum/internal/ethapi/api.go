@@ -32,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/consensus"
+	engine_v2 "github.com/ethereum/go-ethereum/consensus/XDPoS/engines/engine_v2"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/forkid"
@@ -494,7 +495,7 @@ func decodeStorageKey(s string) (h common.Hash, inputLength int, err error) {
 func (api *BlockChainAPI) GetHeaderByNumber(ctx context.Context, number rpc.BlockNumber) (map[string]interface{}, error) {
 	header, err := api.b.HeaderByNumber(ctx, number)
 	if header != nil && err == nil {
-		response := RPCMarshalHeader(header)
+		response := RPCMarshalHeader(header, api.b.ChainConfig())
 		if number == rpc.PendingBlockNumber {
 			// Pending header need to nil out a few fields
 			for _, field := range []string{"hash", "nonce", "miner"} {
@@ -510,7 +511,7 @@ func (api *BlockChainAPI) GetHeaderByNumber(ctx context.Context, number rpc.Bloc
 func (api *BlockChainAPI) GetHeaderByHash(ctx context.Context, hash common.Hash) map[string]interface{} {
 	header, _ := api.b.HeaderByHash(ctx, hash)
 	if header != nil {
-		return RPCMarshalHeader(header)
+		return RPCMarshalHeader(header, api.b.ChainConfig())
 	}
 	return nil
 }
@@ -981,7 +982,7 @@ func (api *BlockChainAPI) EstimateGas(ctx context.Context, args TransactionArgs,
 }
 
 // RPCMarshalHeader converts the given header to the RPC output .
-func RPCMarshalHeader(head *types.Header) map[string]interface{} {
+func RPCMarshalHeader(head *types.Header, config *params.ChainConfig) map[string]interface{} {
 	result := map[string]interface{}{
 		"number":           (*hexutil.Big)(head.Number),
 		"hash":             head.Hash(),
@@ -1024,6 +1025,16 @@ func RPCMarshalHeader(head *types.Header) map[string]interface{} {
 	if head.SlotNumber != nil {
 		result["slotNumber"] = hexutil.Uint64(*head.SlotNumber)
 	}
+	// XDPoS v2 consensus round, decoded from the versioned extraData. Omitted
+	// for pre-switch (v1-format extra) blocks that do not decode. Cross-client
+	// contract pinned in evidence/phase2-observability-proposal-
+	// 2026-11-05.md §1: every client returns the same round for the same block.
+	if config != nil && config.XDPoS != nil {
+		var extraFields types.ExtraFields_v2
+		if err := engine_v2.DecodeExtraFields(head.Extra, &extraFields); err == nil {
+			result["round"] = hexutil.Uint64(extraFields.Round)
+		}
+	}
 	return result
 }
 
@@ -1031,7 +1042,7 @@ func RPCMarshalHeader(head *types.Header) map[string]interface{} {
 // returned. When fullTx is true the returned block contains full transaction details, otherwise it will only contain
 // transaction hashes.
 func RPCMarshalBlock(block *types.Block, inclTx bool, fullTx bool, config *params.ChainConfig) map[string]interface{} {
-	fields := RPCMarshalHeader(block.Header())
+	fields := RPCMarshalHeader(block.Header(), config)
 	fields["size"] = hexutil.Uint64(block.Size())
 
 	if inclTx {
@@ -1084,10 +1095,21 @@ type RPCTransaction struct {
 	ChainID             *hexutil.Big                 `json:"chainId,omitempty"`
 	BlobVersionedHashes []common.Hash                `json:"blobVersionedHashes,omitempty"`
 	AuthorizationList   []types.SetCodeAuthorization `json:"authorizationList,omitempty"`
-	V                   *hexutil.Big                 `json:"v"`
-	R                   *hexutil.Big                 `json:"r"`
-	S                   *hexutil.Big                 `json:"s"`
+	V                   *hexutil.Big                 `json:"v,omitempty"`
+	R                   *hexutil.Big                 `json:"r,omitempty"`
+	S                   *hexutil.Big                 `json:"s,omitempty"`
 	YParity             *hexutil.Uint64              `json:"yParity,omitempty"`
+
+	// EIP-8141 frame transaction (type 0x06) canonical view. The multi-entry
+	// signature list replaces v/r/s, which stay omitted for this type.
+	// Shape pinned in evidence/phase2-observability-proposal-2026-11-05.md §2;
+	// must round-trip through types.Transaction.UnmarshalJSON.
+	NonceKeys            []*hexutil.Big         `json:"nonceKeys,omitempty"`
+	NonceSeq             *hexutil.Uint64        `json:"nonceSeq,omitempty"`
+	Sender               *common.Address        `json:"sender,omitempty"`
+	Frames               *[]types.Frame         `json:"frames,omitempty"`
+	Signatures           *[]types.TxSignature   `json:"signatures,omitempty"`
+	RecentRootReferences *[]types.RecentRootRef `json:"recentRootReferences,omitempty"`
 }
 
 // newRPCTransaction returns a transaction that will serialize to the RPC
@@ -1179,6 +1201,42 @@ func newRPCTransaction(tx *types.Transaction, blockHash common.Hash, blockNumber
 			result.GasPrice = (*hexutil.Big)(tx.GasFeeCap())
 		}
 		result.AuthorizationList = tx.SetCodeAuthorizations()
+
+	case types.FrameTxType:
+		// EIP-8141 frame transaction. The canonical RPC shape carries the
+		// signature list and frame data explicitly; v/r/s are meaningless
+		// for the multi-signature format and must be omitted (they were
+		// previously emitted as zeroed values, and the view did not
+		// round-trip). Shape pinned in the Phase 2 proposal,
+		// evidence/phase2-observability-proposal-2026-11-05.md §2.
+		result.V, result.R, result.S = nil, nil, nil
+		result.ChainID = (*hexutil.Big)(tx.ChainId())
+		if ftx := tx.GetFrameTx(); ftx != nil {
+			if len(ftx.NonceKeys) > 0 {
+				keys := make([]*hexutil.Big, len(ftx.NonceKeys))
+				for i, key := range ftx.NonceKeys {
+					keys[i] = (*hexutil.Big)(key.ToBig())
+				}
+				result.NonceKeys = keys
+			}
+			result.NonceSeq = (*hexutil.Uint64)(&ftx.NonceSeq)
+			sender := ftx.Sender
+			result.Sender = &sender
+			frames := tx.Frames()
+			result.Frames = &frames
+			signatures := ftx.Signatures
+			result.Signatures = &signatures
+			recentRoots := ftx.RecentRootRefs
+			result.RecentRootReferences = &recentRoots
+		}
+		result.GasFeeCap = (*hexutil.Big)(tx.GasFeeCap())
+		result.GasTipCap = (*hexutil.Big)(tx.GasTipCap())
+		// if the transaction has been mined, compute the effective gas price
+		if baseFee != nil && blockHash != (common.Hash{}) {
+			result.GasPrice = (*hexutil.Big)(effectiveGasPrice(tx, baseFee))
+		} else {
+			result.GasPrice = (*hexutil.Big)(tx.GasFeeCap())
+		}
 	}
 	return result
 }

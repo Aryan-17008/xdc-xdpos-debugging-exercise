@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus/XDPoS"
+	engine_v2 "github.com/ethereum/go-ethereum/consensus/XDPoS/engines/engine_v2"
 	"github.com/ethereum/go-ethereum/consensus/XDPoS/utils"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -381,7 +382,55 @@ func RPCMarshalHeaderXDC(header *types.Header) map[string]interface{} {
 		result["withdrawalsRoot"] = header.WithdrawalsHash
 	}
 
+	// XDPoS v2 consensus round, decoded from the versioned extraData. Omitted
+	// for pre-switch (v1-format extra) blocks that do not decode — matching
+	// the Phase 2 observability contract (every client returns the same round
+	// for the same block); see evidence/phase2-observability-proposal-
+	// 2026-11-05.md §1.
+	var extraFields types.ExtraFields_v2
+	if err := engine_v2.DecodeExtraFields(header.Extra, &extraFields); err == nil {
+		result["round"] = hexutil.Uint64(extraFields.Round)
+	}
+
 	return result
+}
+
+// EpochNumbersResult is the cross-client epoch observability shape (Phase 2
+// proposal §1): for any block, the epoch containing it and its bounding
+// switch blocks. Every validator client in the matrix must return identical
+// values for the same block; conformance is asserted against checkpoint-hash
+// agreement at each epoch boundary.
+type EpochNumbersResult struct {
+	EpochNumber          hexutil.Uint64 `json:"epochNumber"`
+	EpochSwitchBlock     hexutil.Uint64 `json:"epochSwitchBlock"`
+	NextEpochSwitchBlock hexutil.Uint64 `json:"nextEpochSwitchBlock"`
+}
+
+// GetEpochNumbers returns the epoch number containing the given block and
+// the bounding epoch-switch blocks. Negative block numbers mean latest.
+func (s *BlockChainAPI) GetEpochNumbers(ctx context.Context, blockNumber rpc.BlockNumber) (*EpochNumbersResult, error) {
+	config := s.b.ChainConfig()
+	if config.XDPoS == nil {
+		return nil, errors.New("not an XDPoS chain")
+	}
+	epoch := config.XDPoS.Epoch
+	num := blockNumber
+	if num < 0 || uint64(num) > s.b.CurrentBlock().Number.Uint64() {
+		num = rpc.BlockNumber(s.b.CurrentBlock().Number.Uint64())
+	}
+	engine, ok := s.b.Engine().(*XDPoS.XDPoS)
+	if !ok {
+		return nil, errors.New("undefined XDPoS consensus engine")
+	}
+	switchBlock, epochNum, err := engine.GetCurrentEpochSwitchBlock(s.b.BlockChain(), new(big.Int).SetUint64(uint64(num)))
+	if err != nil {
+		return nil, err
+	}
+	return &EpochNumbersResult{
+		EpochNumber:          hexutil.Uint64(epochNum),
+		EpochSwitchBlock:     hexutil.Uint64(switchBlock),
+		NextEpochSwitchBlock: hexutil.Uint64(switchBlock + epoch),
+	}, nil
 }
 
 // proofPairList collects trie proof key/value pairs for RPC delivery.

@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,24 @@ import (
 	"github.com/holiman/uint256"
 )
 
-var rpcURL = envOr("PHASE3_RPC", "http://127.0.0.1:8711")
+var rpcURLs = strings.Split(envOr("PHASE3_RPC", "http://127.0.0.1:8711"), ",")
+var rpcURL = rpcURLs[0] // first node, used for prints
+
+// Gas prices overridable because the dry net's vote-flood eviction targets
+// remote low-priced txs first; a high price gets a tx into the next
+// assembled block before eviction (votes are 0-price).
+var (
+	txPriceWei = parseGwei(envOr("PHASE3_PRICE_GWEI", "20"))
+	txTipWei   = parseGwei(envOr("PHASE3_TIP_GWEI", "1"))
+)
+
+func parseGwei(s string) int64 {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 20_000_000_000
+	}
+	return n * 1_000_000_000
+}
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -45,28 +63,85 @@ func fail(format string, args ...any) {
 
 func rpc(method string, paramsIn []any) (json.RawMessage, error) {
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": paramsIn})
-	resp, err := http.Post(rpcURL, "application/json", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for _, url := range rpcURLs {
+		resp, err := http.Post(url, "application/json", bytes.NewReader(body))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var out struct {
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			resp.Body.Close()
+			lastErr = err
+			continue
+		}
+		resp.Body.Close()
+		if out.Error != nil {
+			lastErr = fmt.Errorf("%s: %s", method, out.Error.Message)
+			continue
+		}
+		return out.Result, nil
 	}
-	defer resp.Body.Close()
-	var out struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	return nil, lastErr
+}
+
+// broadcastRPC sends to EVERY configured node and returns the first result.
+// Dry-net 2026-11-12: one sealer's local vote spam fills every pool to its
+// cap and remote txs get evicted before a leader picks them up; submitting
+// to all 4 sealers makes inclusion a race the tx can win. Duplicate
+// submissions ("already known") are expected and ignored.
+func broadcastRPC(method string, paramsIn []any) (json.RawMessage, error) {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": paramsIn})
+	var first json.RawMessage
+	for _, url := range rpcURLs {
+		resp, err := http.Post(url, "application/json", bytes.NewReader(body))
+		if err != nil {
+			fmt.Printf("broadcast %s: %s: %v\n", method, url, err)
+			continue
+		}
+		var out struct {
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			resp.Body.Close()
+			fmt.Printf("broadcast %s: %s: decode: %v\n", method, url, err)
+			continue
+		}
+		resp.Body.Close()
+		if out.Error != nil {
+			fmt.Printf("broadcast %s: %s: rpc: %s\n", method, url, out.Error.Message)
+			continue
+		}
+		if first == nil {
+			first = out.Result
+		}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+	if first == nil {
+		return nil, fmt.Errorf("%s: all nodes failed", method)
 	}
-	if out.Error != nil {
-		return nil, fmt.Errorf("%s: %s", method, out.Error.Message)
-	}
-	return out.Result, nil
+	return first, nil
 }
 
 func mustRPC(method string, paramsIn []any) json.RawMessage {
 	r, err := rpc(method, paramsIn)
+	if err != nil {
+		fmt.Printf("FAIL %s: %v\n", method, err)
+		os.Exit(1)
+	}
+	return r
+}
+
+func mustBroadcastRPC(method string, paramsIn []any) json.RawMessage {
+	r, err := broadcastRPC(method, paramsIn)
 	if err != nil {
 		fmt.Printf("FAIL %s: %v\n", method, err)
 		os.Exit(1)
@@ -84,7 +159,7 @@ type txReceipt struct {
 	BlockNumber     hexInt          `json:"blockNumber"`
 	GasUsed         hexInt          `json:"gasUsed"`
 	EffectiveGP     hexInt          `json:"effectiveGasPrice"`
-	ContractAddress common.Address  `json:"contractAddress"`
+	ContractAddress *common.Address `json:"contractAddress"`
 	Payer           *common.Address `json:"payer"`
 	FrameReceipts   []frameReceipt  `json:"frameReceipts"`
 }
@@ -95,7 +170,7 @@ func waitReceipt(hash common.Hash) *txReceipt {
 	// firsthand on the funding leg). Success criterion: a status-1 receipt
 	// surviving 2 confirmations. Failure criterion: status-0 receipts
 	// confirmed for 90s straight (a genuine revert).
-	deadline := time.Now().Add(900 * time.Second)
+	deadline := time.Now().Add(2400 * time.Second)
 	badSince := time.Time{}
 	for {
 		r, err := rpc("eth_getTransactionReceipt", []any{hash.Hex()})
@@ -127,7 +202,7 @@ func waitReceipt(hash common.Hash) *txReceipt {
 			}
 		}
 		if time.Now().After(deadline) {
-			fmt.Printf("FAIL: no confirmed success receipt for %s after 900s\n", hash.Hex())
+			fmt.Printf("FAIL: no confirmed success receipt for %s after 2400s\n", hash.Hex())
 			os.Exit(1)
 		}
 		time.Sleep(3 * time.Second)
@@ -180,9 +255,9 @@ func main() {
 		return n.Uint64()
 	}
 	sendLegacy := func(nonce uint64, to *common.Address, value *big.Int, gas uint64, data []byte) common.Hash {
-		tx := types.NewTransaction(nonce, common.Address{}, value, gas, big.NewInt(20e9), data)
+		tx := types.NewTransaction(nonce, common.Address{}, value, gas, big.NewInt(txPriceWei), data)
 		if to != nil {
-			tx = types.NewTransaction(nonce, *to, value, gas, big.NewInt(20e9), data)
+			tx = types.NewTransaction(nonce, *to, value, gas, big.NewInt(txPriceWei), data)
 		}
 		signed, err := types.SignTx(tx, signer155, fkey)
 		if err != nil {
@@ -191,13 +266,17 @@ func main() {
 		}
 		raw, _ := signed.MarshalBinary()
 		var h common.Hash
-		json.Unmarshal(mustRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
+		json.Unmarshal(mustBroadcastRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
 		return h
 	}
 
 	// Fund the sender (1 ETH covers deploys + gas). Wait for the receipt —
 	// a later nonce read races reorgs on this network.
-	fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(1e18), 250000, nil)
+	// 3 ETH: covers the 4 deploys (one carries 0.5 ETH value to the
+	// approver) plus scenario txs whose sponsor-upfront check reserves
+	// gasLimit x feeCap at high PHASE3_PRICE_GWEI.
+	fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(3e18), 250000, nil)
+	fmt.Printf("funding tx %s\n", fundHash.Hex())
 	if rec := waitReceipt(fundHash); rec.Status != 1 {
 		fmt.Printf("FAIL: sender funding tx %s status %d\n", fundHash.Hex(), rec.Status)
 		os.Exit(1)
@@ -208,8 +287,8 @@ func main() {
 	var nonce uint64 // sender legacy nonce, local tracker
 	// fund tx above was signed by the faucet, not the sender; sender nonce starts at 0.
 	storeOneCode := []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x60, 0x00, 0x60, 0x00, 0xf3} // store 1 @ slot 0
-	revertCode := []byte{0x60, 0x00, 0x60, 0x00, 0xfd}                                    // always revert
-	approvePayCode := []byte{0x60, 0x01, 0x60, 0x00, 0x60, 0x00, 0xaa}                     // APPROVE payment scope
+	revertCode := []byte{0x60, 0x00, 0x60, 0x00, 0xfd}                                 // always revert
+	approvePayCode := []byte{0x60, 0x01, 0x60, 0x00, 0x60, 0x00, 0xaa}                 // APPROVE payment scope
 
 	// mkInit wraps a runtime in a minimal constructor that returns it
 	// (PUSH len, PUSH 12, PUSH 0, CODECOPY, PUSH len, PUSH 0, RETURN).
@@ -224,8 +303,8 @@ func main() {
 		return append(init, runtime...)
 	}
 
-	deployFromSender := func(code []byte) common.Address {
-		tx := types.NewContractCreation(nonce, big.NewInt(0), 500000, big.NewInt(20e9), code)
+	deployFromSender := func(code []byte, value *big.Int) common.Address {
+		tx := types.NewContractCreation(nonce, value, 500000, big.NewInt(txPriceWei), code)
 		nonce++
 		signed, err := types.SignTx(tx, signer155, key)
 		if err != nil {
@@ -234,31 +313,38 @@ func main() {
 		}
 		raw, _ := signed.MarshalBinary()
 		var h common.Hash
-		json.Unmarshal(mustRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
+		json.Unmarshal(mustBroadcastRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
 		rec := waitReceipt(h)
 		if rec.Status != 1 {
 			fmt.Printf("FAIL deploy tx %s status %d\n", h.Hex(), rec.Status)
 			os.Exit(1)
 		}
 		fmt.Printf("deployed code len=%d at %s (tx %s)\n", len(code), rec.ContractAddress.Hex(), h.Hex())
-		return rec.ContractAddress
+		if rec.ContractAddress == nil {
+			fmt.Printf("FAIL deploy tx %s no contract address\n", h.Hex())
+			os.Exit(1)
+		}
+		return *rec.ContractAddress
 	}
 
-	storerA := deployFromSender(mkInit(storeOneCode))
-	storerB := deployFromSender(mkInit(storeOneCode))
-	reverter := deployFromSender(mkInit(revertCode))
-	approver := deployFromSender(mkInit(approvePayCode))
+	storerA := deployFromSender(mkInit(storeOneCode), big.NewInt(0))
+	storerB := deployFromSender(mkInit(storeOneCode), big.NewInt(0))
+	reverter := deployFromSender(mkInit(revertCode), big.NewInt(0))
+	// The approver is funded AT DEPLOY TIME: its runtime is a bare APPROVE
+	// opcode, so any later value transfer to it (legacy or frame) executes
+	// APPROVE — invalid in legacy context (FrameCtx nil, measured 2026-11-12
+	// on both nets with the Nov-6 binary) and, in a frame tx, the approver's
+	// own payment approval makes it the payer, so the sponsor upfront check
+	// (balance read at block assembly) silently skips the very tx meant to
+	// fund it. Creation runs the init wrapper, not the runtime, so no
+	// APPROVE executes and the deployer's balance covers value + gas.
+	approver := deployFromSender(mkInit(approvePayCode), big.NewInt(0).SetUint64(5e17))
 
-	// Fund the approver contract so it can pay gas for the sponsored leg.
-	// MUST be confirmed before txC: the sponsor upfront check reads the
-	// approver balance at block-assembly time; if the funding tx is still
-	// pending (or lost to a reorg), every miner silently skips txC forever.
-	afHash := sendLegacy(legacyNonce(faucet), &approver, big.NewInt(0).SetUint64(5e17), 250000, nil)
-	if rec := waitReceipt(afHash); rec.Status != 1 {
-		fmt.Printf("FAIL: approver funding tx %s status %d\n", afHash.Hex(), rec.Status)
-		os.Exit(1)
-	}
-	fmt.Printf("funded approver %s with 0.5 ETH\n", approver.Hex())
+	// The approver's 0.5 ETH arrived with its deploy (see above). The
+	// sponsor upfront check for txC reads this balance at block-assembly
+	// time; the deploy receipt is confirmed before we proceed, so the
+	// balance is canonical by then.
+	fmt.Printf("funded approver %s with 0.5 ETH (at deploy)\n", approver.Hex())
 
 	bogota := types.NewBogotaSigner(chainID)
 	// NonceKeys nil = legacy nonce domain: the pool orders against the sender
@@ -278,9 +364,15 @@ func main() {
 		}
 		raw, _ := signed.MarshalBinary()
 		var h common.Hash
-		json.Unmarshal(mustRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
+		json.Unmarshal(mustBroadcastRPC("eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(raw)}), &h)
 		return h
 	}
+
+	// (Approver funding now happens at deploy time — see the comment above
+	// the deploy calls. The original post-deploy funding tx was removed:
+	// every variant reverted or was silently skipped; root causes documented
+	// in the deploy comment and the 2026-11-12 dry-run WORKLOG entry.)
+
 	storage0 := func(addr common.Address) common.Hash {
 		var s string
 		json.Unmarshal(mustRPC("eth_getStorageAt", []any{addr.Hex(), "0x0", "latest"}), &s)
@@ -314,8 +406,8 @@ func main() {
 			{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch, Target: &reverter, GasLimit: 100000},
 			{Mode: types.FrameModeSender, Target: &storerB, GasLimit: 250000},
 		},
-		GasTipCap:  uint256.NewInt(1e9),
-		GasFeeCap:  uint256.NewInt(20e9), // sponsor upfront check = gasLimit x feeCap; keep small
+		GasTipCap:  uint256.NewInt(uint64(txTipWei)),
+		GasFeeCap:  uint256.NewInt(uint64(txPriceWei)), // sponsor upfront check = gasLimit x feeCap; keep small
 		BlobFeeCap: new(uint256.Int),
 	}
 	hA := submitFrame(txA)
@@ -377,8 +469,8 @@ func main() {
 				continue
 			}
 			var r struct {
-				GasUsed         hexInt `json:"gasUsed"`
-				EffectiveGP     hexInt `json:"effectiveGasPrice"`
+				GasUsed     hexInt `json:"gasUsed"`
+				EffectiveGP hexInt `json:"effectiveGasPrice"`
 			}
 			json.Unmarshal(mustRPC("eth_getTransactionReceipt", []any{tx.Hash}), &r)
 			total.Add(total, new(big.Int).Mul(new(big.Int).SetUint64(uint64(r.GasUsed)), new(big.Int).SetUint64(uint64(r.EffectiveGP))))
@@ -411,8 +503,8 @@ func main() {
 			{Mode: types.FrameModeVerify, Flags: 1, Target: &approver, GasLimit: 100000},
 			{Mode: types.FrameModeSender, Target: &storerA, GasLimit: 250000},
 		},
-		GasTipCap:  uint256.NewInt(1e9),
-		GasFeeCap:  uint256.NewInt(20e9), // sponsor upfront check = gasLimit x feeCap; keep small
+		GasTipCap:  uint256.NewInt(uint64(txTipWei)),
+		GasFeeCap:  uint256.NewInt(uint64(txPriceWei)), // sponsor upfront check = gasLimit x feeCap; keep small
 		BlobFeeCap: new(uint256.Int),
 	}
 	hC := submitFrame(txC)
@@ -481,4 +573,3 @@ func main() {
 	}
 	fmt.Println("\nPHASE3 E2E OK")
 }
-

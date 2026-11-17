@@ -1,141 +1,406 @@
 {
-  "meta": {
-    "description": "Golden cross-client vectors for EIP-8141/EIP-8250 frame transactions, generated from the XDC geth fork reference implementation and verified on a live devnet.",
-    "generator": "go-ethereum/cmd/keyede2e (single-use keyed frame tx) + cmd/phase3e2e (atomic batch, sponsored payment) + cmd/vectorrebuild (hash-verified raw reconstruction)",
-    "network": "geth --dev chainId 1337 (keyed vector); hegota-20118 4-sealer XDPoS devnet on the fork (atomic/sponsored vectors), Bogota active at block 0 on both",
-    "verified": "keyed vector 2026-10-29 (two runs); atomic-batch + sponsored vectors 2026-11-02, canonical receipts re-verified at depth with all 4 sealers in agreement",
-    "note": "A full multi-scenario vector suite awaits the Phase 2 client-matrix decision (HEGOTA_XDPOS_ENABLEMENT_PLAN §10). These vectors are the two network-verified scenarios; unit-test fixtures in core/state_transition_frame_test.go and core/frame_eoa_test.go cover the remaining edge cases as executable vectors."
+ "meta": {
+  "canonicalJsonSerialization": "Go encoding/json compact marshal of the internal/ethapi.RPCTransaction pending view (NewRPCTransactionView: zero block context, no base fee) as built by cmd/vectorjson; sha256 over the exact UTF-8 bytes. Cross-client conformance: reproduce the same object; byte-for-byte diff target is the reference bytes.",
+  "description": "Golden cross-client vectors for EIP-8141/EIP-8250 frame transactions, generated from the XDC geth fork reference implementation and verified on a live devnet.",
+  "generator": "go-ethereum/cmd/keyede2e (single-use keyed frame tx) + cmd/phase3e2e (atomic batch, sponsored payment) + cmd/vectorrebuild (hash-verified raw reconstruction)",
+  "network": "geth --dev chainId 1337 (keyed vector); hegota-20118 4-sealer XDPoS devnet on the fork (atomic/sponsored vectors), Bogota active at block 0 on both",
+  "note": "A full multi-scenario vector suite awaits the Phase 2 client-matrix decision (HEGOTA_XDPOS_ENABLEMENT_PLAN §10). These vectors are the two network-verified scenarios; unit-test fixtures in core/state_transition_frame_test.go and core/frame_eoa_test.go cover the remaining edge cases as executable vectors.",
+  "verified": "keyed vector 2026-10-29 (two runs); atomic-batch + sponsored vectors 2026-11-02, canonical receipts re-verified at depth with all 4 sealers in agreement"
+ },
+ "vectors": [
+  {
+   "actors": {
+    "funding": "sender must hold sufficient balance before submission (1 ETH funded via dev faucet in the generator run)",
+    "recipient": "0x00000000000000000000000000000000000beef1",
+    "sender": "0x7a41737F8A8Fc0A4cAB50E794c51B1dE17597D9d",
+    "senderKey": "0x664b59bf8c73feec55517436350a07bf2a8e9991adc92b455b4b97ee9df918f2"
+   },
+   "canonicalJson": {
+    "blockHash": null,
+    "blockNumber": null,
+    "blockTimestamp": null,
+    "from": "0x7a41737f8a8fc0a4cab50e794c51b1de17597d9d",
+    "gas": "0x38d7e",
+    "gasPrice": "0x174876e800",
+    "maxFeePerGas": "0x174876e800",
+    "maxPriorityFeePerGas": "0x3b9aca00",
+    "hash": "0x74145b4c6ef61e000d3c3c57b506d30828c79d712933d83b4d7145459b6b2ef0",
+    "input": "0x",
+    "nonce": "0xffffffffffffffff",
+    "to": null,
+    "transactionIndex": null,
+    "value": "0x0",
+    "type": "0x6",
+    "chainId": "0x539",
+    "nonceKeys": [
+     "0x7"
+    ],
+    "nonceSeq": "0xffffffffffffffff",
+    "sender": "0x7a41737f8a8fc0a4cab50e794c51b1de17597d9d",
+    "frames": [
+     {
+      "mode": "0x1",
+      "flags": "0x3",
+      "target": null,
+      "gasLimit": "0x186a0",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x2",
+      "flags": "0x0",
+      "target": "0x00000000000000000000000000000000000beef1",
+      "gasLimit": "0x186a0",
+      "value": "0x1",
+      "data": "0x"
+     }
+    ],
+    "signatures": [
+     {
+      "scheme": "0x1",
+      "signer": "0x7a41737f8a8fc0a4cab50e794c51b1de17597d9d",
+      "msg": "0x",
+      "signature": "0x00b9d2f81562906f54678e15c6dac498f6dd2402687f3bcf3e612530b94b3670fd5ce67f69de064e9625a98a45c9b22d31d7ee94dd89ffbb9fa7833a82726beadb"
+     }
+    ],
+    "recentRootReferences": []
+   },
+   "canonicalJsonSha256": "0x83aa180cd19f4a944b90d26516381e8bceb07b90354ad9742e1fc75ccc4ab5f6",
+   "chain": {
+    "chainId": 1337,
+    "signer": "NewBogotaSigner",
+    "txType": "0x06"
+   },
+   "expected": {
+    "gasUsed": "0x1fec2 (130850; exact value depends on EOA default-code gas, range observed 130820-130850)",
+    "nonceManagerSlotKey": "keccak256(pad32(sender) || uint256be(nonceKey=7))",
+    "nonceManagerSlotValueAfter": "0x000000000000000000000000000000000000000000000000ffffffffffffffff",
+    "receiptStatus": 1,
+    "recipientBalanceDelta": "+1 wei",
+    "senderAccountNonceAfter": "unchanged (keyed nonces do not consume the account nonce)"
+   },
+   "id": "keyed-single-use-verify-sender-001",
+   "negativeVector": {
+    "expectedError": "nonce too low: nonce key 7 already used",
+    "id": "keyed-single-use-replay-001",
+    "resubmitRawTx": "same raw tx after inclusion"
+   },
+   "rawTx": "0x06f8b8820539c10788ffffffffffffffff947a41737f8a8fc0a4cab50e794c51b1de17597d9de8c9010380830186a08080dd02809400000000000000000000000000000000000beef1830186a00180f85cf85a01947a41737f8a8fc0a4cab50e794c51b1de17597d9d80b84100b9d2f81562906f54678e15c6dac498f6dd2402687f3bcf3e612530b94b3670fd5ce67f69de064e9625a98a45c9b22d31d7ee94dd89ffbb9fa7833a82726beadb843b9aca0085174876e80080c0c0",
+   "scenario": "EIP-8250 single-use keyed frame tx: VERIFY (EOA default code approves execution+payment) then SENDER value-transfer frame",
+   "txFields": {
+    "blobFeeCap": 0,
+    "frames": [
+     {
+      "data": "0x",
+      "flags": 3,
+      "gasLimit": 100000,
+      "mode": "VERIFY(1)",
+      "target": null,
+      "value": 0
+     },
+     {
+      "data": "0x",
+      "flags": 0,
+      "gasLimit": 100000,
+      "mode": "SENDER(2)",
+      "target": "0x00000000000000000000000000000000000beef1",
+      "value": 1
+     }
+    ],
+    "maxFeePerGas": "0x174876e800 (100 gwei)",
+    "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
+    "nonceKeys": [
+     "0x07"
+    ],
+    "nonceSeq": "0xffffffffffffffff",
+    "signatures": [
+     {
+      "msg": "0x (canonical sig hash binding)",
+      "scheme": "SECP256K1(1)",
+      "signer": "sender"
+     }
+    ]
+   },
+   "txHash": "0x74145b4c6ef61e000d3c3c57b506d30828c79d712933d83b4d7145459b6b2ef0"
   },
-  "vectors": [
-    {
-      "id": "keyed-single-use-verify-sender-001",
-      "scenario": "EIP-8250 single-use keyed frame tx: VERIFY (EOA default code approves execution+payment) then SENDER value-transfer frame",
-      "chain": { "chainId": 1337, "signer": "NewBogotaSigner", "txType": "0x06" },
-      "actors": {
-        "senderKey": "0x664b59bf8c73feec55517436350a07bf2a8e9991adc92b455b4b97ee9df918f2",
-        "sender": "0x7a41737F8A8Fc0A4cAB50E794c51B1dE17597D9d",
-        "funding": "sender must hold sufficient balance before submission (1 ETH funded via dev faucet in the generator run)",
-        "recipient": "0x00000000000000000000000000000000000beef1"
-      },
-      "txFields": {
-        "nonceKeys": ["0x07"],
-        "nonceSeq": "0xffffffffffffffff",
-        "frames": [
-          { "mode": "VERIFY(1)", "flags": 3, "target": null, "gasLimit": 100000, "value": 0, "data": "0x" },
-          { "mode": "SENDER(2)", "flags": 0, "target": "0x00000000000000000000000000000000000beef1", "gasLimit": 100000, "value": 1, "data": "0x" }
-        ],
-        "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
-        "maxFeePerGas": "0x174876e800 (100 gwei)",
-        "blobFeeCap": 0,
-        "signatures": [
-          { "scheme": "SECP256K1(1)", "signer": "sender", "msg": "0x (canonical sig hash binding)" }
-        ]
-      },
-      "rawTx": "0x06f8b8820539c10788ffffffffffffffff947a41737f8a8fc0a4cab50e794c51b1de17597d9de8c9010380830186a08080dd02809400000000000000000000000000000000000beef1830186a00180f85cf85a01947a41737f8a8fc0a4cab50e794c51b1de17597d9d80b84100b9d2f81562906f54678e15c6dac498f6dd2402687f3bcf3e612530b94b3670fd5ce67f69de064e9625a98a45c9b22d31d7ee94dd89ffbb9fa7833a82726beadb843b9aca0085174876e80080c0c0",
-      "txHash": "0x74145b4c6ef61e000d3c3c57b506d30828c79d712933d83b4d7145459b6b2ef0",
-      "expected": {
-        "receiptStatus": 1,
-        "gasUsed": "0x1fec2 (130850; exact value depends on EOA default-code gas, range observed 130820-130850)",
-        "senderAccountNonceAfter": "unchanged (keyed nonces do not consume the account nonce)",
-        "nonceManagerSlotKey": "keccak256(pad32(sender) || uint256be(nonceKey=7))",
-        "nonceManagerSlotValueAfter": "0x000000000000000000000000000000000000000000000000ffffffffffffffff",
-        "recipientBalanceDelta": "+1 wei"
-      },
-      "negativeVector": {
-        "id": "keyed-single-use-replay-001",
-        "resubmitRawTx": "same raw tx after inclusion",
-        "expectedError": "nonce too low: nonce key 7 already used"
-      }
+  {
+   "actors": {
+    "helperContractRuntime": {
+     "deployNote": "runtime deployed behind a 12-byte RETURN-ing constructor; deploying raw runtime as initcode executes it",
+     "reverter": "0x60006000fd (always revert)",
+     "storer": "0x600160005560006000f3 (store 1 at slot 0, return)"
     },
-    {
-      "id": "atomic-batch-revert-001",
-      "scenario": "EIP-8141 atomic batch: VERIFY (EOA default code approves execution+payment), then an atomic batch [storer, reverter] whose second frame reverts, then a trailing non-atomic frame that must be skipped",
-      "chain": { "chainId": 20118, "signer": "NewBogotaSigner", "txType": "0x06", "network": "hegota-20118 4-sealer XDPoS", "minedBlock": "0x3e4 (996)" },
-      "actors": {
-        "senderKey": "0x1174ec6a8e3d8022ddf5d2da0ea6911dad3f4b9b65d1ba173d759a1d0dcc8f5b",
-        "sender": "0x5Bb03a79081aa9f96116727bE2A17AB07839064d",
-        "storerA": "0xdD5241105A9322381BdB9199f71F6031641C9284",
-        "storerB": "0xa9890e9EB2722E8e72093Dc7ad852b32CA8Dc1F2",
-        "reverter": "0x10702202cD8A8d23b22806514e81Ca59dE4557bA",
-        "helperContractRuntime": {
-          "storer": "0x600160005560006000f3 (store 1 at slot 0, return)",
-          "reverter": "0x60006000fd (always revert)",
-          "deployNote": "runtime deployed behind a 12-byte RETURN-ing constructor; deploying raw runtime as initcode executes it"
-        }
-      },
-      "txFields": {
-        "nonceKeys": [],
-        "nonceSeq": 4,
-        "frames": [
-          { "mode": "VERIFY(1)", "flags": 3, "target": null, "gasLimit": 100000 },
-          { "mode": "SENDER(2)", "flags": 4, "target": "storerA", "gasLimit": 250000, "gasNote": "Amsterdam cold-SSTORE slot creation ~111k gas total; 100k OOGs" },
-          { "mode": "SENDER(2)", "flags": 4, "target": "reverter", "gasLimit": 100000 },
-          { "mode": "SENDER(2)", "flags": 0, "target": "storerB", "gasLimit": 250000 }
-        ],
-        "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
-        "maxFeePerGas": "0x4a817c800 (20 gwei)"
-      },
-      "rawTx": "0x06f8ec824e96c004945bb03a79081aa9f96116727be2a17ab07839064df864c9010380830186a08080dd020494dd5241105a9322381bdb9199f71f6031641c92848303d0908080dd02049410702202cd8a8d23b22806514e81ca59de4557ba830186a08080dd028094a9890e9eb2722e8e72093dc7ad852b32ca8dc1f28303d0908080f85cf85a01945bb03a79081aa9f96116727be2a17ab07839064d80b84100db1a633213eab8683215bde4cea9bd56bb4bcec27eae6fdaab06bae368314f8d1ba5037c1130d9ca61db15bad268361169eba8671f6f9c0f1b9a7c6e7cfa0bde843b9aca008504a817c80080c0c0",
-      "txHash": "0x77aa400bd45a5d0bfa0ba207e7d871d6ae9504c064901245891dc755431a6f12",
-      "expected": {
-        "receiptStatus": 1,
-        "gasUsed": "0x211f4 (135668)",
-        "payer": "sender",
-        "frameReceipts": [
-          { "status": 1, "gasUsed": 100 },
-          { "status": 1, "gasUsed": 110932 },
-          { "status": 0, "gasUsed": 6 },
-          { "status": 2, "gasUsed": 0 }
-        ],
-        "storerA_slot0": "0x00 (atomic write rolled back)",
-        "storerB_slot0": "0x00 (skipped frame did not run)"
-      }
+    "reverter": "0x10702202cD8A8d23b22806514e81Ca59dE4557bA",
+    "sender": "0x5Bb03a79081aa9f96116727bE2A17AB07839064d",
+    "senderKey": "0x1174ec6a8e3d8022ddf5d2da0ea6911dad3f4b9b65d1ba173d759a1d0dcc8f5b",
+    "storerA": "0xdD5241105A9322381BdB9199f71F6031641C9284",
+    "storerB": "0xa9890e9EB2722E8e72093Dc7ad852b32CA8Dc1F2"
+   },
+   "canonicalJson": {
+    "blockHash": null,
+    "blockNumber": null,
+    "blockTimestamp": null,
+    "from": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+    "gas": "0xb0e96",
+    "gasPrice": "0x4a817c800",
+    "maxFeePerGas": "0x4a817c800",
+    "maxPriorityFeePerGas": "0x3b9aca00",
+    "hash": "0x77aa400bd45a5d0bfa0ba207e7d871d6ae9504c064901245891dc755431a6f12",
+    "input": "0x",
+    "nonce": "0x4",
+    "to": null,
+    "transactionIndex": null,
+    "value": "0x0",
+    "type": "0x6",
+    "chainId": "0x4e96",
+    "nonceSeq": "0x4",
+    "sender": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+    "frames": [
+     {
+      "mode": "0x1",
+      "flags": "0x3",
+      "target": null,
+      "gasLimit": "0x186a0",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x2",
+      "flags": "0x4",
+      "target": "0xdd5241105a9322381bdb9199f71f6031641c9284",
+      "gasLimit": "0x3d090",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x2",
+      "flags": "0x4",
+      "target": "0x10702202cd8a8d23b22806514e81ca59de4557ba",
+      "gasLimit": "0x186a0",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x2",
+      "flags": "0x0",
+      "target": "0xa9890e9eb2722e8e72093dc7ad852b32ca8dc1f2",
+      "gasLimit": "0x3d090",
+      "value": "0x0",
+      "data": "0x"
+     }
+    ],
+    "signatures": [
+     {
+      "scheme": "0x1",
+      "signer": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+      "msg": "0x",
+      "signature": "0x00db1a633213eab8683215bde4cea9bd56bb4bcec27eae6fdaab06bae368314f8d1ba5037c1130d9ca61db15bad268361169eba8671f6f9c0f1b9a7c6e7cfa0bde"
+     }
+    ],
+    "recentRootReferences": []
+   },
+   "canonicalJsonSha256": "0xc2cf500c53950578018afb50d17bf457c58efbda81591ffb4e8b28edde3c524b",
+   "chain": {
+    "chainId": 20118,
+    "minedBlock": "0x3e4 (996)",
+    "network": "hegota-20118 4-sealer XDPoS",
+    "signer": "NewBogotaSigner",
+    "txType": "0x06"
+   },
+   "expected": {
+    "frameReceipts": [
+     {
+      "gasUsed": 100,
+      "status": 1
+     },
+     {
+      "gasUsed": 110932,
+      "status": 1
+     },
+     {
+      "gasUsed": 6,
+      "status": 0
+     },
+     {
+      "gasUsed": 0,
+      "status": 2
+     }
+    ],
+    "gasUsed": "0x211f4 (135668)",
+    "payer": "sender",
+    "receiptStatus": 1,
+    "storerA_slot0": "0x00 (atomic write rolled back)",
+    "storerB_slot0": "0x00 (skipped frame did not run)"
+   },
+   "id": "atomic-batch-revert-001",
+   "rawTx": "0x06f8ec824e96c004945bb03a79081aa9f96116727be2a17ab07839064df864c9010380830186a08080dd020494dd5241105a9322381bdb9199f71f6031641c92848303d0908080dd02049410702202cd8a8d23b22806514e81ca59de4557ba830186a08080dd028094a9890e9eb2722e8e72093dc7ad852b32ca8dc1f28303d0908080f85cf85a01945bb03a79081aa9f96116727be2a17ab07839064d80b84100db1a633213eab8683215bde4cea9bd56bb4bcec27eae6fdaab06bae368314f8d1ba5037c1130d9ca61db15bad268361169eba8671f6f9c0f1b9a7c6e7cfa0bde843b9aca008504a817c80080c0c0",
+   "scenario": "EIP-8141 atomic batch: VERIFY (EOA default code approves execution+payment), then an atomic batch [storer, reverter] whose second frame reverts, then a trailing non-atomic frame that must be skipped",
+   "txFields": {
+    "frames": [
+     {
+      "flags": 3,
+      "gasLimit": 100000,
+      "mode": "VERIFY(1)",
+      "target": null
+     },
+     {
+      "flags": 4,
+      "gasLimit": 250000,
+      "gasNote": "Amsterdam cold-SSTORE slot creation ~111k gas total; 100k OOGs",
+      "mode": "SENDER(2)",
+      "target": "storerA"
+     },
+     {
+      "flags": 4,
+      "gasLimit": 100000,
+      "mode": "SENDER(2)",
+      "target": "reverter"
+     },
+     {
+      "flags": 0,
+      "gasLimit": 250000,
+      "mode": "SENDER(2)",
+      "target": "storerB"
+     }
+    ],
+    "maxFeePerGas": "0x4a817c800 (20 gwei)",
+    "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
+    "nonceKeys": [],
+    "nonceSeq": 4
+   },
+   "txHash": "0x77aa400bd45a5d0bfa0ba207e7d871d6ae9504c064901245891dc755431a6f12"
+  },
+  {
+   "actors": {
+    "approver": "0x868277d1394417E9b3881F9cE5e7783c84E939ce",
+    "helperContractRuntime": {
+     "approver": "0x600160006000aa (PUSH1 1 PUSH1 0 PUSH1 0 APPROVE: approve payment scope, return empty)",
+     "deployNote": "deployed behind a 12-byte RETURN-ing constructor; approver must be funded \u003e= gasLimit x maxFeePerGas BEFORE the sponsored tx executes (sponsor upfront balance check at approval time)"
     },
-    {
-      "id": "sponsored-payment-001",
-      "scenario": "EIP-8141 sponsored payment: sender approves execution only (VERIFY flags=2 against its EOA default code), an approver contract approves payment scope (VERIFY flags=1, runs APPROVE opcode 0xaa with scope 1), then a SENDER frame whose gas is paid by the approver",
-      "chain": { "chainId": 20118, "signer": "NewBogotaSigner", "txType": "0x06", "network": "hegota-20118 4-sealer XDPoS", "minedBlock": "0x3c1 (961)" },
-      "actors": {
-        "senderKey": "0x1174ec6a8e3d8022ddf5d2da0ea6911dad3f4b9b65d1ba173d759a1d0dcc8f5b",
-        "sender": "0x5Bb03a79081aa9f96116727bE2A17AB07839064d",
-        "approver": "0x868277d1394417E9b3881F9cE5e7783c84E939ce",
-        "storerA": "0xdD5241105A9322381BdB9199f71F6031641C9284",
-        "helperContractRuntime": {
-          "approver": "0x600160006000aa (PUSH1 1 PUSH1 0 PUSH1 0 APPROVE: approve payment scope, return empty)",
-          "deployNote": "deployed behind a 12-byte RETURN-ing constructor; approver must be funded >= gasLimit x maxFeePerGas BEFORE the sponsored tx executes (sponsor upfront balance check at approval time)"
-        }
-      },
-      "txFields": {
-        "nonceKeys": [],
-        "nonceSeq": 5,
-        "frames": [
-          { "mode": "VERIFY(1)", "flags": 2, "target": null, "gasLimit": 100000 },
-          { "mode": "VERIFY(1)", "flags": 1, "target": "approver", "gasLimit": 100000 },
-          { "mode": "SENDER(2)", "flags": 0, "target": "storerA", "gasLimit": 250000 }
-        ],
-        "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
-        "maxFeePerGas": "0x4a817c800 (20 gwei, small on purpose: sponsor upfront check = gasLimit x maxFeePerGas)"
-      },
-      "rawTx": "0x06f8ce824e96c005945bb03a79081aa9f96116727be2a17ab07839064df846c9010280830186a08080dd010194868277d1394417e9b3881f9ce5e7783c84e939ce830186a08080dd028094dd5241105a9322381bdb9199f71f6031641c92848303d0908080f85cf85a01945bb03a79081aa9f96116727be2a17ab07839064d80b84100caca9b262a81b396247e4080c8c292fc513555e0f72770e6bfd3bc57a5d0cf181ec885fdb8e1bbbf0e1416f143efd936afa1b706a9f58c8bb8410f587a2e75a6843b9aca008504a817c80080c0c0",
-      "txHash": "0x3c907123c09fa683fbb1e4cf47c0105e33d68ade66227fe2c763cbed15fefa8c",
-      "expected": {
-        "receiptStatus": 1,
-        "gasUsed": "0x20b6c (133996)",
-        "payer": "approver (0x868277d1394417E9b3881F9cE5e7783c84E939ce)",
-        "frameReceipts": [
-          { "status": 1, "gasUsed": 100 },
-          { "status": 1, "gasUsed": 9 },
-          { "status": 1, "gasUsed": 110932 }
-        ],
-        "approverBalanceDelta": "exactly -gasUsed x effectiveGasPrice",
-        "senderBalanceDelta": "0 (sender pays nothing)",
-        "storerA_slot0": "0x01 (frame executed)"
-      },
-      "negativeVector": {
-        "id": "sponsored-insufficient-upfront-001",
-        "scenario": "approver balance < gasLimit x maxFeePerGas at block-assembly time",
-        "expectedBehavior": "tx is pool-accepted but silently skipped by every miner forever (no error anywhere); keep sponsor maxFeePerGas small"
-      }
-    }
-  ]
+    "sender": "0x5Bb03a79081aa9f96116727bE2A17AB07839064d",
+    "senderKey": "0x1174ec6a8e3d8022ddf5d2da0ea6911dad3f4b9b65d1ba173d759a1d0dcc8f5b",
+    "storerA": "0xdD5241105A9322381BdB9199f71F6031641C9284"
+   },
+   "canonicalJson": {
+    "blockHash": null,
+    "blockNumber": null,
+    "blockTimestamp": null,
+    "from": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+    "gas": "0x7377b",
+    "gasPrice": "0x4a817c800",
+    "maxFeePerGas": "0x4a817c800",
+    "maxPriorityFeePerGas": "0x3b9aca00",
+    "hash": "0x3c907123c09fa683fbb1e4cf47c0105e33d68ade66227fe2c763cbed15fefa8c",
+    "input": "0x",
+    "nonce": "0x5",
+    "to": null,
+    "transactionIndex": null,
+    "value": "0x0",
+    "type": "0x6",
+    "chainId": "0x4e96",
+    "nonceSeq": "0x5",
+    "sender": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+    "frames": [
+     {
+      "mode": "0x1",
+      "flags": "0x2",
+      "target": null,
+      "gasLimit": "0x186a0",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x1",
+      "flags": "0x1",
+      "target": "0x868277d1394417e9b3881f9ce5e7783c84e939ce",
+      "gasLimit": "0x186a0",
+      "value": "0x0",
+      "data": "0x"
+     },
+     {
+      "mode": "0x2",
+      "flags": "0x0",
+      "target": "0xdd5241105a9322381bdb9199f71f6031641c9284",
+      "gasLimit": "0x3d090",
+      "value": "0x0",
+      "data": "0x"
+     }
+    ],
+    "signatures": [
+     {
+      "scheme": "0x1",
+      "signer": "0x5bb03a79081aa9f96116727be2a17ab07839064d",
+      "msg": "0x",
+      "signature": "0x00caca9b262a81b396247e4080c8c292fc513555e0f72770e6bfd3bc57a5d0cf181ec885fdb8e1bbbf0e1416f143efd936afa1b706a9f58c8bb8410f587a2e75a6"
+     }
+    ],
+    "recentRootReferences": []
+   },
+   "canonicalJsonSha256": "0xbff17645db80f81bbdf88d82a5f32ca1de88956ffdbd4321dcfeea09fde40c17",
+   "chain": {
+    "chainId": 20118,
+    "minedBlock": "0x3c1 (961)",
+    "network": "hegota-20118 4-sealer XDPoS",
+    "signer": "NewBogotaSigner",
+    "txType": "0x06"
+   },
+   "expected": {
+    "approverBalanceDelta": "exactly -gasUsed x effectiveGasPrice",
+    "frameReceipts": [
+     {
+      "gasUsed": 100,
+      "status": 1
+     },
+     {
+      "gasUsed": 9,
+      "status": 1
+     },
+     {
+      "gasUsed": 110932,
+      "status": 1
+     }
+    ],
+    "gasUsed": "0x20b6c (133996)",
+    "payer": "approver (0x868277d1394417E9b3881F9cE5e7783c84E939ce)",
+    "receiptStatus": 1,
+    "senderBalanceDelta": "0 (sender pays nothing)",
+    "storerA_slot0": "0x01 (frame executed)"
+   },
+   "id": "sponsored-payment-001",
+   "negativeVector": {
+    "expectedBehavior": "tx is pool-accepted but silently skipped by every miner forever (no error anywhere); keep sponsor maxFeePerGas small",
+    "id": "sponsored-insufficient-upfront-001",
+    "scenario": "approver balance \u003c gasLimit x maxFeePerGas at block-assembly time"
+   },
+   "rawTx": "0x06f8ce824e96c005945bb03a79081aa9f96116727be2a17ab07839064df846c9010280830186a08080dd010194868277d1394417e9b3881f9ce5e7783c84e939ce830186a08080dd028094dd5241105a9322381bdb9199f71f6031641c92848303d0908080f85cf85a01945bb03a79081aa9f96116727be2a17ab07839064d80b84100caca9b262a81b396247e4080c8c292fc513555e0f72770e6bfd3bc57a5d0cf181ec885fdb8e1bbbf0e1416f143efd936afa1b706a9f58c8bb8410f587a2e75a6843b9aca008504a817c80080c0c0",
+   "scenario": "EIP-8141 sponsored payment: sender approves execution only (VERIFY flags=2 against its EOA default code), an approver contract approves payment scope (VERIFY flags=1, runs APPROVE opcode 0xaa with scope 1), then a SENDER frame whose gas is paid by the approver",
+   "txFields": {
+    "frames": [
+     {
+      "flags": 2,
+      "gasLimit": 100000,
+      "mode": "VERIFY(1)",
+      "target": null
+     },
+     {
+      "flags": 1,
+      "gasLimit": 100000,
+      "mode": "VERIFY(1)",
+      "target": "approver"
+     },
+     {
+      "flags": 0,
+      "gasLimit": 250000,
+      "mode": "SENDER(2)",
+      "target": "storerA"
+     }
+    ],
+    "maxFeePerGas": "0x4a817c800 (20 gwei, small on purpose: sponsor upfront check = gasLimit x maxFeePerGas)",
+    "maxPriorityFeePerGas": "0x3b9aca00 (1 gwei)",
+    "nonceKeys": [],
+    "nonceSeq": 5
+   },
+   "txHash": "0x3c907123c09fa683fbb1e4cf47c0105e33d68ade66227fe2c763cbed15fefa8c"
+  }
+ ]
 }
