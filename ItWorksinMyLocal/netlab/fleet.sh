@@ -374,7 +374,7 @@ cmd_up() {
   done
   for id in "${NODE_IDS[@]}"; do
     [ "${ROLE_OF[$id]}" = sealer ] || continue
-    "$HEALTH_SH" wait-rpc "http://127.0.0.1:${RPC_OF[$id]}" 60 || { echo "fleet.sh: sealer $id never came up" >&2; _fleet_up_abort; return 1; }
+    "$HEALTH_SH" wait-rpc "http://127.0.0.1:${RPC_OF[$id]}" 180 || { echo "fleet.sh: sealer $id never came up" >&2; _fleet_up_abort; return 1; }
   done
 
   # -- gather sealer enodes for the followers --
@@ -414,7 +414,7 @@ cmd_up() {
       bootnodes_for_id="${bootnodes_for_id},${follower_enodes}"
     fi
     nice -n 10 "$NODE_SH" start "$TOPO_FILE" "$id" --genesis "$GENESIS_FILE" --bootnodes "$bootnodes_for_id" {FLEET_LOCK_FD}>&- || { _fleet_up_abort; return 1; }
-    "$HEALTH_SH" wait-rpc "http://127.0.0.1:${RPC_OF[$id]}" 90 || { echo "fleet.sh: follower $id never came up" >&2; _fleet_up_abort; return 1; }
+    "$HEALTH_SH" wait-rpc "http://127.0.0.1:${RPC_OF[$id]}" 600 || { echo "fleet.sh: follower $id never came up" >&2; _fleet_up_abort; return 1; }
     "$HEALTH_SH" wait-peers "http://127.0.0.1:${RPC_OF[$id]}" 1 60 || echo "fleet.sh: WARNING: follower $id still has 0 peers -- continuing anyway" >&2
     if [ "$TOPO_PEERING" = mesh ]; then
       local this_enode; this_enode=$(_fleet_node_enode "http://127.0.0.1:${RPC_OF[$id]}" 2>/dev/null)

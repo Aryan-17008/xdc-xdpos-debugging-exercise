@@ -29,7 +29,7 @@ start_one() {
     --http --http.addr 127.0.0.1 --http.port 871$i \
     --http.api eth,net,web3,admin,debug,txpool,miner,XDPoS \
     --authrpc.port 874$i \
-    --verbosity 3 \
+    --verbosity "${VERBOSITY:-3}" \
     --mine \
     --miner.etherbase ${SEALER[$i]} \
     --unlock ${SEALER[$i]} \

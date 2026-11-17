@@ -1071,8 +1071,9 @@ elif [ "$CLIENT" = geth ] || [ "$CLIENT" = geth4 ]; then
   "$XDC" --datadir "$DATADIR" --networkid "$NETWORKID" --syncmode "$SYNCMODE" \
     --bootnodes "$BOOTNODES" --port "$PORT" --nat "extip:${IP}" --identity "$NAME" --maxpeers "${MAXPEERS:-25}" \
     --miner.gaslimit "$GAS_LIMIT" \
+    --miner.etherbase "${ETHERBASE:-0x531E6f0657a04F70889fE47582A392d08d394b54}" \
     --http --http.corsdomain "*" --http.addr 0.0.0.0 --http.port "$RPCPORT" --http.vhosts "*" \
-    --http.api eth,net,web3,txpool,debug,admin,XDPoS \
+    --http.api eth,net,web3,txpool,debug,admin,XDPoS,miner \
     --ws --ws.addr 0.0.0.0 --ws.origins "*" --ws.port "$WSPORT" --ws.api eth,net,web3,XDPoS \
     --authrpc.port "$AUTHRPC_PORT" \
     $ETHSTATS_ARG &

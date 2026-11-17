@@ -1,0 +1,59 @@
+{
+  "name": "all-clients-nobesu",
+  "description": "all-clients minus besu1 (no JRE on host yet); same chain params",
+  "chainId": 34092,
+  "epoch": 900,
+  "v2block": 900,
+  "period": 1,
+  "reward": 5000,
+  "gap": 450,
+  "gasLimit": 420000000,
+  "portBase": 34200,
+  "staggerSeconds": 8,
+  "nodes": [
+    {
+      "id": "node1",
+      "client": "oldxdc",
+      "role": "sealer",
+      "keyRef": "PRIVATE_KEY_1"
+    },
+    {
+      "id": "node2",
+      "client": "oldxdc",
+      "role": "sealer",
+      "keyRef": "PRIVATE_KEY_2"
+    },
+    {
+      "id": "node3",
+      "client": "oldxdc",
+      "role": "sealer",
+      "keyRef": "PRIVATE_KEY_3"
+    },
+    {
+      "id": "node4",
+      "client": "oldxdc",
+      "role": "sealer",
+      "keyRef": "PRIVATE_KEY_4"
+    },
+    {
+      "id": "geth1",
+      "client": "geth",
+      "role": "follower"
+    },
+    {
+      "id": "erigon1",
+      "client": "erigon",
+      "role": "follower"
+    },
+    {
+      "id": "reth1",
+      "client": "reth",
+      "role": "follower"
+    },
+    {
+      "id": "xone1",
+      "client": "xone",
+      "role": "follower"
+    }
+  ]
+}
