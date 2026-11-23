@@ -1111,3 +1111,151 @@ cd ~/xdc-xdpos-debugging-exercise/ItWorksinMyLocal && BOOTNODES=$(grep '^enode:/
 hg3 join clients resume: ./join.sh --genesis genesis/hg3-20118.json --bootnodes
 "$(cat nodes/hg3-logs/bridge-bootnodes.txt)" --client <c> --datadir nodes/<c>-hg3
 (xone first — it is the erigon/besu bridge).
+
+---
+2026-11-21 APOTHEM 5-CLIENT MATRIX + SKYNET (mentor task, friend briefed):
+Goal: run xOne, Geth, Besu, Erigon, Nethermind on XDC Apothem (chain 51), sync, and
+monitor all five on skynet.xdcindia.com. All five clients tried; four syncing, one
+blocked by client defects.
+
+Constraints: box has 7.3G RAM / ~16G free disk at start; Apothem tip ~85.66M blocks;
+official full snapshot is 112.7GB (impossible here) — every client syncs from genesis.
+
+KEY MEASURED FINDINGS:
+1. Geth fork (xdc, bin/geth) has NO snap sync — explicit startup WARN; full sync via
+   xdcSyncer only (~40-100 blk/s on this box => days). Height 305k+ in session.
+2. xOne snap sync is gated: needs XDC_EXPERIMENTAL_SNAPSYNC=1 or it loops forever in
+   SNAP_RUNNING fallback with zero progress. With it: beacon sync near tip starts, but
+   state download is glacial/wedged (3h, ~2G, zero blocks). Wiping a partially
+   snap-synced datadir then relaunching CRITs "missing trie node ..." — wipe xone/
+   subdir and re-init to recover.
+3. Besu-xdc 26.7-develop-ddcf744 CANNOT sync Apothem at this build. Two independent
+   failure modes: (a) snap: peers connect then are dropped 0x03
+   USELESS_PEER_EXCEEDS_TRAILING_BLOCKS (even tip-head peers) -> pipeline starves;
+   (b) full: header pipeline aborts at block 2710 "Invalid block" — hash
+   0x30540d4e...09db8 VERIFIED canonical via public rpc.apothem.network. Besu rejects
+   a correct block => validation defect for early-apothem headers.
+4. Erigon 3.5.2: vendored genesis/genesis-testnet.json PANICS erigon
+   ("unsupported fork ordering: byzantiumBlock 4 but constantinopleBlock 0") — XDC's
+   fork schedule violates erigon's ordering check. MUST use built-in --chain
+   xdc-apothem (join.sh --chain wins over --genesis for erigon). Stage sync then runs
+   fast: ~2.9k blk/s bursts, ~33 blk/s sustained early, 6-7 peers, 159M disk for 70k
+   blocks (most disk-efficient client).
+5. Public bootnodes/testnet.list (28 enodes :30312) are SATURATED — answer new dials
+   with 0x04 TOO_MANY_PEERS (geth/xone get through only because they also discover
+   real full nodes). Any client that PINS them as static nodes (besu, erigon without
+   --staticpeers) never peers. FIX: harvest live full-node enodes from a syncing
+   client's admin_peers (geth :9745) and pass those via --bootnodes/--staticpeers.
+   ALSO: join.sh still appends the 4 DEAD devnet5151 peers from peers.list as static
+   peers for besu/erigon/nethermind — pass --staticpeers explicitly to override.
+6. Nethermind 1.36.0 dist: join.sh download fails sha256 (xdc.network mirror stale
+   vs binaries.json). Manual fix worked: curl the tarball (121MB) from
+   xdc.network/snapshots/bin/, extract to bin/nethermind/Linux-x86_64/dist (contains
+   ./nethermind launcher + chainspec/xdc-testnet.json), relaunch with
+   NETHERMIND_DIST=bin/nethermind/Linux-x86_64/dist. Syncs ~71 blk/s, 6 peers.
+7. SkyNet agents (anilchinchawale/xdc-skynet-agent): for apothem the identify
+   auto-register path works (51->apothem in its case map). SKYNET_NODE_NAME env sets
+   the dashboard name. xone/geth/besu/erigon/nethermind serve NO eth_coinbase
+   (-32601) — fingerprint reads null@ip; harmless for apothem. NODE-ID FILE PITFALLS:
+   (a) single-file docker bind mounts pin the INODE — replace file content IN PLACE
+   (printf > file), never rewrite-by-replace, or the container keeps seeing the old
+   file; (b) create it chmod 666 (container writes creds at register time; 644 ->
+   "Permission denied" and every restart duplicates the record); (c) the identify
+   endpoint DEDUPES by fingerprint and returns the OLD record+new apiKey, overwriting
+   a manually-registered name — to keep a custom name, register via POST
+   /api/v1/nodes/register (no dedup), write nodeId+apiKey into the node-id file,
+   then start the agent (it loads creds, no re-register).
+   Rows: aryan (xone, 0e3514bf), aryan-geth (22e2bf57), aryan-erigon (18e88a65),
+   aryan-nethermind (800a91b3); aryan-besu registered pending (container stopped to
+   free RAM). Junk record 4f5a6681 (auto-register before rename) unrecoverable —
+   admin delete only.
+
+STATE AT SESSION END: xone :10245 snap-wedged; geth :9745 full-syncing; erigon :9845
+stage-syncing; nethermind :10045 downloading; besu stopped (findings 3). Box at
+mem ~82% / disk ~91% — do NOT add load without stopping something. Agents for the 4
+running clients heartbeating every 30s under network=apothem on skynet.xdcindia.com.
+
+## 2026-11-21 — hegota EIP demo (keyed nonces) + Apothem matrix (contd.)
+
+- Apothem matrix: geth (relaunched on p2p 32213 after port clash with hegota
+  sealer3) + nethermind still syncing; erigon OOM-killed by kernel (RAM
+  overcommit); xOne intentionally stopped earlier (wedged snap state-sync).
+  SkyNet rows aryan-geth / aryan-nethermind heartbeating; aryan-erigon aging.
+- **EIP-8250 keyed-nonce e2e RE-RUN on live hegota-20118 (PASS)**: the genesis
+  faucet key (0xa51e034e...8, in every hegota genome since 16f3833) is
+  unrecoverable — not in any repo file, node keystore, or shell history.
+  Funding fallback: sealer-1 signing key (accounts-20118.json) holds only
+  ~0.0177 XDC (epoch rewards do NOT land in the coinbase on this fork).
+  Patched cmd/keyede2e for dust-scale funding: fund 1 XDC -> 0.004 XDC,
+  funding gasPrice 20 -> 13 gwei, keyed frame tx feeCap 100 -> 13 gwei (the
+  pool upfront check is gasLimit x feeCap = 232,860 x 100 gwei = 0.0233 XDC,
+  which instantly bankrupted the 0.004-funded sender). PASS: keyed frame tx
+  0x1a58bf08...bb27 mined block 53074 status=1 gasUsed=130850 (exact
+  historical hegota value), nonce-manager slot
+  0x52958b2d...40414 = 0xffff...ffff single-use sentinel written, account
+  nonce untouched, replay rejected "nonce key 7 already used". Evidence:
+  evidence/keyede2e-hegota-2026-11-21.log.
+- Sealer-1 dust after run: 0.01316 XDC. phase3e2e (frame scenarios A/B/C)
+  needs ~0.02-0.7 XDC depending on patch aggressiveness — blocked on funding
+  unless the a51e key resurfaces or the net is regenerated with a keyed
+  prefund (user vetoed wiping the 52k-block net).
+- ROOT-CAUSE CHAIN (funding drought): hegota sealers emit 0-price masternode
+  signing txs every MergeSignRange=15 blocks (contracts.CreateTransactionSign,
+  gasPrice hard-zero by design, "exempt from pool price validation"). Pool
+  admission exempts them, but the MINER's fillTransactions filter
+  (PendingFilter.MinTip = miner.config.GasPrice) never selects them: geth
+  sanitizes --miner.gasprice 0 to 1e6 wei (geth-style) and a 0-price legacy tx
+  has tip = -baseFee < 0. Consequences, all measured 2026-11-21 evening:
+  (1) signing txs accumulate in every pool as locals (pool fills to its cap),
+  evicting remote txs — this is what silently killed the phase3 deploys;
+      workaround: --txpool.globalslots/globalqueue 65536 (run-hegota.sh).
+  (2) GetSigningTxCount sees zero sign records per epoch -> NO REWARDS ever
+      reach sealer coinbases (they hold ~0.017 XDC dust after 60+ epochs);
+      this is why the net has no money — canonical XDPoSChain force-includes
+      signing txs at assembly; this fork's path doesn't. BUG: port the
+      force-inclusion (or MinTip exemption for BlockSignersBinary targets).
+  (3) sealer coinbase accounts are nonce-poisoned: 0-price signing junk sits
+      at the next nonces, so any later tx from an unlocked sealer queues
+      behind unmineable nonces (matches the #922/#932 warning verbatim).
+- Deploy OOG: contract creation on Amsterdam costs 21k intrinsic +
+  120*1530=183,600 account-creation state gas + deposit => ~207k gas; the
+  dust-patch's 100k deploy limit reverts status 0 (gasUsed == gasLimit,
+  confirmed receipt 0x33127610). Full Phase-3 suite at 12.5 gwei pinned
+  baseFee needs ~0.017 XDC; total musterable on this net ~0.0121 XDC
+  (stranded senders 0x530D/0x8583/0xF5F4 + sealer dust minus Amsterdam
+  creation-charge gas per hop). Phase-3 live re-run PAUSED pending either the
+  signing-tx inclusion fix (unlocks rewards), the lost a51e faucet key, or a
+  mentor-funded key.
+
+### ADDENDUM 2026-11-21 (late) — root cause REFINED, fix LANDED
+
+The MinTip/force-inclusion hypothesis above is WRONG. Reading the actual
+code: legacypool.Pending already exempts special txs (IsSpecialTransaction =
+targets 0x89 BlockSigners / 0x... Randomize) from its MinTip check
+(core/txpool/legacypool/legacypool.go Pending), explicitly "the miner must
+include them regardless of their effective tip". So the pool side was ported
+fine. The real drop point is the assembly DISPATCH: miner/worker.go
+applyTransaction routes to ApplySigningTransaction only when
+chainConfig.IsTIPSigning(num) — and TIPSigning defaults to mainnet block
+3,000,000 because CopyXDCConstants (go-ethereum/common/types.go) had no case
+for the hegota chain ids. With TIPSigning inactive, the 0-price signing tx
+hits the EVM path (feeCap 0 < baseFee 12.5 gwei) and is silently skipped —
+identically at import (core/state_processor.go Process). Chain 5151 works
+only because its case sets every TIP to 0 from genesis.
+
+FIX (one-line, committed-ready): extended `case 5151:` to
+`case 5151, 20118, 20119, 2040:` in CopyXDCConstants (mirrors the known #894
+devnet-5151 fix; comment documents the hegota evidence). Fork binary rebuild
++ full sealer restart was armed 2026-11-21 night (build watcher ->
+run-hegota.sh stop/start). Consensus-safe for the 52k-block history: no
+0x89-target tx ever reached a canonical block, so receipt/state semantics are
+unchanged for existing blocks; all sealers must run the new binary together.
+
+VERIFY TOMORROW: (1) signing txs to 0x...89 appearing in sealed blocks with
+gasUsed 0; (2) sealer coinbase nonces advancing (nonce-poison self-heals:
+the signing worker re-creates the next nonce and it now mines); (3)
+GetSigningTxCount > 0 and HookReward payouts to coinbases at the next epoch
+boundary (~900 blocks); (4) fund phase3 sender from a rewarded coinbase and
+re-run the A/B/C suite with deploy gasLimit back at >= 260k; (5) update PR
+#224 progress report with this finding (genuine fork bug, #894 family, with
+measured evidence chain).

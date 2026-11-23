@@ -1,0 +1,7 @@
+chainID=20118 rpc=http://127.0.0.1:8711
+sender 0x530D3aA9BfeCbB53214b78bCCA97DF06Eb9c0547 (key 0b2a55a58cdca890e994292608ed02363cafd5d746e6c437144278d21ea088e7)
+reusing pre-funded sender 0x530D3aA9BfeCbB53214b78bCCA97DF06Eb9c0547 (PHASE3_SKIP_FUND=1)
+broadcast eth_sendRawTransaction: http://127.0.0.1:8712: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8713: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8714: rpc: already known
+FAIL: tx 0x33127610d36d3053cabda2d34f487a8518ee68b6fce384ba4c73308f0a2acabb confirmed reverted (status 0) for 8m

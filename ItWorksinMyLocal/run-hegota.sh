@@ -37,6 +37,7 @@ start_one() {
     --allow-insecure-unlock \
     --miner.gasprice 0 \
     --txpool.pricelimit 0 \
+    --txpool.globalslots 65536 --txpool.globalqueue 65536 \
     > nodes/hg-logs/node$i.log 2>&1 &
   echo "hg-$i pid $!"
 }

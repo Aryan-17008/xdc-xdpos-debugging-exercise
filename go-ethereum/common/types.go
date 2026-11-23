@@ -236,13 +236,20 @@ func CopyXDCConstants(chainID uint64) {
 		BlackListHFNumber = 0
 		// Canonical XDPoSChain v2.6.8 common/constants.devnet.go: tip2019Block=0.
 		TIP2019Block = big.NewInt(0)
-	case 5151: // Local devnet (XDPoSChain constants.local.go — all TIPs active from genesis)
+	case 5151, 20118, 20119, 2040: // Local devnets (XDPoSChain constants.local.go — all TIPs active from genesis)
 		// canonical XDPoSChain common/constants.local.go has every tipXxx = big.NewInt(0),
 		// meaning all fork activations and special transaction paths (signing, XDCx, etc.)
 		// are live from block 1. Without this case, the package-level default sets
 		// TIPSigning = 3,000,000 which causes signing-tx gasUsed to diverge from the
 		// canonical legacy node (0 gas vs EVM-executed gas), producing wrong state roots
 		// from block 1 and triggering A.94 on every fresh sync. Refs #894 / devnet-5151.
+		//
+		// 20118/20119/2040 (hegota family, incl. hg2-2040 and net2040): same class of
+		// local devnet. Measured 2026-11-21 on hegota-20118: with TIPSigning at the
+		// 3,000,000 default, the miner's assembly routes 0-price signing txs through
+		// the EVM path (feeCap 0 < baseFee) and silently skips them — so
+		// GetSigningTxCount stays 0, HookReward pays nothing, sealer coinbases hold
+		// dust after 60+ epochs, and the immortal pool locals evict remote txs.
 		TIPSigning = big.NewInt(0)
 		TIPTRC21Fee = big.NewInt(0)
 		TIPNoHalvingMNReward = big.NewInt(0)

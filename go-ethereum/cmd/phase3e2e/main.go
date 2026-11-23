@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -243,7 +244,16 @@ func main() {
 	}
 	faucet := crypto.PubkeyToAddress(fkey.PublicKey)
 
-	key, _ := crypto.GenerateKey()
+	// 2026-11-21: allow reusing a pre-funded sender (e.g. the stranded
+	// 0x530D… account, 0.0085 XDC) — sealer coinbases are nonce-poisoned by
+	// their own 0-price signing txs, so fresh funding from them is blocked
+	// behind unmineable pool junk.
+	var key *ecdsa.PrivateKey
+	if skeyHex := envOr("PHASE3_SENDER_KEY", ""); skeyHex != "" {
+		key, _ = crypto.ToECDSA(common.FromHex(strings.TrimPrefix(skeyHex, "0x")))
+	} else {
+		key, _ = crypto.GenerateKey()
+	}
 	sender := crypto.PubkeyToAddress(key.PublicKey)
 	fmt.Printf("sender %s (key %x)\n", sender.Hex(), crypto.FromECDSA(key))
 
@@ -275,16 +285,26 @@ func main() {
 	// 3 ETH: covers the 4 deploys (one carries 0.5 ETH value to the
 	// approver) plus scenario txs whose sponsor-upfront check reserves
 	// gasLimit x feeCap at high PHASE3_PRICE_GWEI.
-	fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(3e18), 250000, nil)
-	fmt.Printf("funding tx %s\n", fundHash.Hex())
-	if rec := waitReceipt(fundHash); rec.Status != 1 {
-		fmt.Printf("FAIL: sender funding tx %s status %d\n", fundHash.Hex(), rec.Status)
-		os.Exit(1)
+	// 2026-11-21 dust-scale funding (faucet key lost; sealer-1 has 0.01316
+	// XDC total): 0.0098 XDC covers deploy reservations (4 x 100k x 13 gwei),
+	// the 0.004 XDC approver deploy value, and txA's 0.0052 XDC upfront.
+	if envOr("PHASE3_SKIP_FUND", "") != "1" {
+		fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(9.8e15), 250000, nil)
+		fmt.Printf("funding tx %s\n", fundHash.Hex())
+		if rec := waitReceipt(fundHash); rec.Status != 1 {
+			fmt.Printf("FAIL: sender funding tx %s status %d\n", fundHash.Hex(), rec.Status)
+			os.Exit(1)
+		}
+		fmt.Printf("funded sender %s\n", sender.Hex())
+	} else {
+		fmt.Printf("reusing pre-funded sender %s (PHASE3_SKIP_FUND=1)\n", sender.Hex())
 	}
-	fmt.Printf("funded sender %s\n", sender.Hex())
 
 	// Deploy the helper contracts from the sender (initcode = runtime).
 	var nonce uint64 // sender legacy nonce, local tracker
+	if envOr("PHASE3_SKIP_FUND", "") == "1" {
+		nonce = legacyNonce(sender) // reused pre-funded sender: resume at on-chain nonce
+	}
 	// fund tx above was signed by the faucet, not the sender; sender nonce starts at 0.
 	storeOneCode := []byte{0x60, 0x01, 0x60, 0x00, 0x55, 0x60, 0x00, 0x60, 0x00, 0xf3} // store 1 @ slot 0
 	revertCode := []byte{0x60, 0x00, 0x60, 0x00, 0xfd}                                 // always revert
@@ -304,7 +324,7 @@ func main() {
 	}
 
 	deployFromSender := func(code []byte, value *big.Int) common.Address {
-		tx := types.NewContractCreation(nonce, value, 500000, big.NewInt(txPriceWei), code)
+		tx := types.NewContractCreation(nonce, value, 100000, big.NewInt(txPriceWei), code)
 		nonce++
 		signed, err := types.SignTx(tx, signer155, key)
 		if err != nil {
@@ -338,7 +358,7 @@ func main() {
 	// (balance read at block assembly) silently skips the very tx meant to
 	// fund it. Creation runs the init wrapper, not the runtime, so no
 	// APPROVE executes and the deployer's balance covers value + gas.
-	approver := deployFromSender(mkInit(approvePayCode), big.NewInt(0).SetUint64(5e17))
+	approver := deployFromSender(mkInit(approvePayCode), big.NewInt(0).SetUint64(4e15))
 
 	// The approver's 0.5 ETH arrived with its deploy (see above). The
 	// sponsor upfront check for txC reads this balance at block-assembly
@@ -396,15 +416,17 @@ func main() {
 		Sender:   sender,
 		Frames: []types.Frame{
 			// VERIFY first: sender EOA default code approves execution+payment.
-			{Mode: types.FrameModeVerify, Flags: 3, Target: nil, GasLimit: 100000},
+			{Mode: types.FrameModeVerify, Flags: 3, Target: nil, GasLimit: 40000},
 			// Atomic batch: storer then reverter — batch must roll back and
 			// the trailing non-atomic frame must be skipped. Amsterdam
 			// cold-SSTORE slot creation costs 3000+10000 regular +
 			// 64*1530 = 97,920 state gas (~111k total), so the storer
-			// frames need generous limits.
-			{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch, Target: &storerA, GasLimit: 250000},
-			{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch, Target: &reverter, GasLimit: 100000},
-			{Mode: types.FrameModeSender, Target: &storerB, GasLimit: 250000},
+			// frames get 160k. (Dust run 2026-11-21: limits cut from
+			// 250k/100k/250k — the pool upfront check is gasLimit x feeCap
+			// against the sender's 0.0098 XDC.)
+			{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch, Target: &storerA, GasLimit: 160000},
+			{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch, Target: &reverter, GasLimit: 40000},
+			{Mode: types.FrameModeSender, Target: &storerB, GasLimit: 160000},
 		},
 		GasTipCap:  uint256.NewInt(uint64(txTipWei)),
 		GasFeeCap:  uint256.NewInt(uint64(txPriceWei)), // sponsor upfront check = gasLimit x feeCap; keep small
@@ -499,9 +521,9 @@ func main() {
 		NonceSeq: frameNonce(),
 		Sender:   sender,
 		Frames: []types.Frame{
-			{Mode: types.FrameModeVerify, Flags: 2, Target: nil, GasLimit: 100000},
-			{Mode: types.FrameModeVerify, Flags: 1, Target: &approver, GasLimit: 100000},
-			{Mode: types.FrameModeSender, Target: &storerA, GasLimit: 250000},
+			{Mode: types.FrameModeVerify, Flags: 2, Target: nil, GasLimit: 60000},
+			{Mode: types.FrameModeVerify, Flags: 1, Target: &approver, GasLimit: 60000},
+			{Mode: types.FrameModeSender, Target: &storerA, GasLimit: 160000},
 		},
 		GasTipCap:  uint256.NewInt(uint64(txTipWei)),
 		GasFeeCap:  uint256.NewInt(uint64(txPriceWei)), // sponsor upfront check = gasLimit x feeCap; keep small

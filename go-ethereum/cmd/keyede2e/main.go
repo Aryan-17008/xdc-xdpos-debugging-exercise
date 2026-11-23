@@ -99,7 +99,10 @@ func main() {
 		// Amsterdam/EIP-2780 charges AccountCreationSize*CostPerStateByte
 		// (120*1530 = 183,600) state gas for funding a fresh account; the
 		// 21000 intrinsic alone is not enough on a live-fee chain.
-		fund := types.NewTransaction(nonce.Uint64(), sender, big.NewInt(0).SetUint64(1e18), 250000, big.NewInt(20e9), nil)
+		// 2026-11-21: original faucet key lost; fund from an unlocked sealer
+		// whose only balance is signing dust (~0.0177 XDC). 0.004 XDC covers
+		// the keyed frame tx (~131k gas x 20 gwei = 0.0026) with headroom.
+		fund := types.NewTransaction(nonce.Uint64(), sender, big.NewInt(0).SetUint64(4e15), 250000, big.NewInt(13e9), nil)
 		signed, err := types.SignTx(fund, types.NewEIP155Signer(chainID), fkey)
 		if err != nil {
 			fmt.Printf("FAIL sign fund: %v\n", err)
@@ -149,8 +152,10 @@ func main() {
 			{Mode: types.FrameModeVerify, Flags: 3, Target: nil, GasLimit: 100000},
 			{Mode: types.FrameModeSender, Target: &recipient, GasLimit: 100000, Value: uint256.NewInt(1)},
 		},
+		// feeCap 13 gwei (baseFee pinned at 12.5): the pool's upfront check is
+		// gasLimit x feeCap, and our only funder is a sealer with signing dust.
 		GasTipCap:  uint256.NewInt(1e9),
-		GasFeeCap:  uint256.NewInt(100e9),
+		GasFeeCap:  uint256.NewInt(13e9),
 		BlobFeeCap: new(uint256.Int),
 	})
 	signer := types.NewBogotaSigner(chainID)
