@@ -576,7 +576,13 @@ func (miner *Miner) commitTransactions(ctx context.Context, env *environment, pl
 		default:
 			// Transaction is regarded as invalid, drop all consecutive transactions from
 			// the same sender because of `nonce-too-high` clause.
-			log.Debug("Transaction failed, account skipped", "hash", ltx.Hash, "err", err)
+			if tx.IsSpecialTransaction() {
+				// XDC: signing/randomize special txs failing here silently starve
+				// GetSigningTxCount (no epoch rewards) — surface loudly, never Trace.
+				log.Error("Special transaction failed, account skipped", "hash", ltx.Hash, "sender", from, "nonce", tx.Nonce(), "err", err)
+			} else {
+				log.Debug("Transaction failed, account skipped", "hash", ltx.Hash, "err", err)
+			}
 			txs.Pop()
 		}
 	}

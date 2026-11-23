@@ -38,7 +38,17 @@ type txWithMinerFee struct {
 // Returns error in case of a negative effective miner gasTipCap.
 func newTxWithMinerFee(tx *txpool.LazyTransaction, from common.Address, baseFee *uint256.Int) (*txWithMinerFee, error) {
 	tip := new(uint256.Int).Set(tx.GasTipCap)
-	if baseFee != nil {
+	// XDC: special txs (BlockSigners signing / Randomize, gasPrice hardcoded 0)
+	// must NOT be rejected here for feeCap < baseFee, and must NOT be silently
+	// dropped from block assembly via the error path below — NewTransactionsByPriceAndNonce
+	// DELETES THE WHOLE ACCOUNT on this error with no log. On Amsterdam+ chains
+	// (baseFee pinned > 0) every 0-price signing tx failed ErrGasFeeCapTooLow here,
+	// so signing txs never reached the assembly dispatch, GetSigningTxCount stayed 0,
+	// no epoch rewards flowed, and the immortal pool locals evicted remote txs
+	// (measured on hegota-20118, 2026-11-21). Canonical XDPoSChain force-includes
+	// them regardless of fees. The commit path dispatches them to
+	// ApplySigningTransaction (zero-gas, no EVM) before any fee logic.
+	if baseFee != nil && !tx.Tx.IsSpecialTransaction() {
 		if tx.GasFeeCap.Cmp(baseFee) < 0 {
 			return nil, types.ErrGasFeeCapTooLow
 		}

@@ -690,11 +690,6 @@ func AssembleBlock(chain consensus.ChainHeaderReader, header *types.Header, stat
 // usedGas is NOT modified (signing txs consume zero gas). Refs #740/#742.
 func ApplySigningTransaction(config *params.ChainConfig, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, tx *types.Transaction, cumulativeGasUsed uint64) (*types.Receipt, error) {
 	var root []byte
-	if config.IsByzantium(blockNumber) {
-		statedb.Finalise(true)
-	} else {
-		root = statedb.IntermediateRoot(config.IsEIP158(blockNumber)).Bytes()
-	}
 	from, err := types.Sender(types.MakeSigner(config, blockNumber, 0), tx)
 	if err != nil {
 		return nil, err
@@ -702,6 +697,21 @@ func ApplySigningTransaction(config *params.ChainConfig, statedb *state.StateDB,
 	nonce := statedb.GetNonce(from)
 	if nonce != tx.Nonce() {
 		return nil, fmt.Errorf("signing tx nonce mismatch: state=%d tx=%d", nonce, tx.Nonce())
+	}
+	// Finalise/IntermediateRoot must run ONLY after every error return above:
+	// statedb.Finalise clears the journal and INVALIDATES all outstanding
+	// snapshot revisions (validRevisions). The miner's applyTransaction takes a
+	// snapshot before dispatching here and reverts to it on error — if a
+	// signing tx errors (e.g. nonce mismatch from a double-submitted round)
+	// AFTER Finalise ran, that revert panics "revision id N cannot be reverted"
+	// and kills the sealer (measured on hegota-20118, 2026-11-23: block 66317
+	// carried the first-ever included signing txs, the next failing one crashed
+	// node1 via worker.go RevertToSnapshot). No state below reads root, so the
+	// move is behaviour-identical on the success path.
+	if config.IsByzantium(blockNumber) {
+		statedb.Finalise(true)
+	} else {
+		root = statedb.IntermediateRoot(config.IsEIP158(blockNumber)).Bytes()
 	}
 	statedb.SetNonce(from, nonce+1, tracing.NonceChangeUnspecified)
 
