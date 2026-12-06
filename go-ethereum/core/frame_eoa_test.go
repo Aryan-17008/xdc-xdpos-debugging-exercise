@@ -35,11 +35,15 @@ func addEOADefaultSignature(ftx *types.FrameTx, chainID *big.Int, key *ecdsa.Pri
 
 func addEOADefaultSignatureForMsg(ftx *types.FrameTx, chainID *big.Int, key *ecdsa.PrivateKey, msg []byte) {
 	signer := crypto.PubkeyToAddress(key.PublicKey)
-	ftx.Signatures = append(ftx.Signatures, types.TxSignature{
+	entry := types.TxSignature{
 		Scheme: types.SignatureSchemeSecp256k1,
 		Signer: signer,
 		Msg:    common.CopyBytes(msg),
-	})
+	}
+	if len(msg) == 0 {
+		entry.Signature = make([]byte, 65)
+	}
+	ftx.Signatures = append(ftx.Signatures, entry)
 	signingMsg := msg
 	if len(signingMsg) == 0 {
 		sigHash := ftx.SigHash(chainID)

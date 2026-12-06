@@ -82,14 +82,14 @@ func ValidateFrameTxSignatures(tx *FrameTx, sigHash common.Hash) error {
 // defined in EIP-8141.
 //
 // The frame sig hash commits to the signature list's structure (scheme,
-// signer and msg of every entry) and elides only the signature *bytes* of
-// empty-msg entries. The correct flow is therefore: make sure an entry for
-// this signer exists (appending a placeholder if not), hash the transaction
-// with that entry's signature bytes empty, sign, then fill the entry in
-// place. Filling bytes into an empty-msg entry does not change the hash, so
-// the result verifies against the final transaction, and signatures can be
-// collected from multiple wallets in any order once every participant's
-// entry is registered.
+// signer and msg of every entry) and, for empty-msg entries, to the signature
+// byte length but not the bytes themselves. The correct flow is therefore:
+// make sure an entry for this signer exists with its final signature length
+// (65 bytes for secp256k1), hash, sign, then fill the entry in place. Filling
+// bytes into an empty-msg entry does not change the hash, so the result
+// verifies against the final transaction, and signatures can be collected
+// from multiple wallets in any order once every participant's entry is
+// registered.
 //
 // The wallet RPC path (wallet.SignTx -> types.SignTx) dispatches here for
 // frame transactions, whose signatures live in the Signatures list rather
@@ -113,8 +113,14 @@ func SignFrameTx(tx *Transaction, s Signer, prv *ecdsa.PrivateKey) (*Transaction
 		}
 	}
 	if idx < 0 {
-		cpy.Signatures = append(cpy.Signatures, TxSignature{Scheme: SignatureSchemeSecp256k1, Signer: addr})
+		cpy.Signatures = append(cpy.Signatures, TxSignature{
+			Scheme:    SignatureSchemeSecp256k1,
+			Signer:    addr,
+			Signature: make([]byte, signatureLengthSecp256k1),
+		})
 		idx = len(cpy.Signatures) - 1
+	} else if len(cpy.Signatures[idx].Signature) != signatureLengthSecp256k1 {
+		cpy.Signatures[idx].Signature = make([]byte, signatureLengthSecp256k1)
 	}
 	h := s.Hash(&Transaction{inner: cpy, time: tx.time})
 	sig, err := crypto.Sign(h[:], prv)

@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 )
 
 func TestValidateTransactionEIP2681(t *testing.T) {
@@ -93,6 +94,43 @@ func TestValidateTransactionEIP2681(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValidateTransactionFrameTxGasCapAmsterdam(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := *params.MergedTestChainConfig
+	zero := uint64(0)
+	config.AmsterdamTime = &zero
+	config.BogotaTime = &zero
+
+	head := &types.Header{
+		Number:     big.NewInt(1),
+		GasLimit:   30_000_000,
+		Time:       1,
+		Difficulty: big.NewInt(0),
+	}
+	signer := types.LatestSigner(&config)
+	opts := &ValidationOptions{
+		Config:       &config,
+		Accept:       0xFF,
+		MaxSize:      32 * 1024,
+		MaxBlobCount: 6,
+		MinTip:       big.NewInt(0),
+	}
+	tx := types.NewTx(&types.FrameTx{
+		ChainID:    uint256.NewInt(1),
+		Sender:     crypto.PubkeyToAddress(key.PublicKey),
+		Frames:     []types.Frame{{Mode: types.FrameModeDefault, GasLimit: params.MaxTxGas}},
+		GasTipCap:  new(uint256.Int),
+		GasFeeCap:  uint256.NewInt(1),
+		BlobFeeCap: new(uint256.Int),
+	})
+	if err := ValidateTransaction(tx, head, signer, opts); !errors.Is(err, core.ErrGasLimitTooHigh) {
+		t.Fatalf("expected ErrGasLimitTooHigh, got: %v", err)
 	}
 }
 

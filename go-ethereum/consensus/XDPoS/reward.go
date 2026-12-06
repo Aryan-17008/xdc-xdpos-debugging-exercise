@@ -32,6 +32,26 @@ import (
 
 // Note: RewardMasterPercent, RewardVoterPercent, RewardFoundationPercent are defined in constants.go
 
+const (
+	// Private hegota demo net only. The genesis candidate-owner (0x0bb8..fb53)
+	// has no reachable key, so epoch rewards are minted but unusable. From this
+	// block onward the 90% owner share is paid to the signing masternode
+	// (the sealer coinbase) instead. The override is chain-id and height gated
+	// so every historical state root and every other chain stay unchanged;
+	// all sealers must run the patched binary before the activation block.
+	hegotaCoinbaseRewardChainID   uint64 = 20118
+	hegotaCoinbaseRewardFromBlock uint64 = 71872
+)
+
+// RewardOwnerToSigner reports whether this chain/height uses the private-net
+// coinbase recipient override. Honest demo-only deviation from canonical
+// reward distribution, not a consensus fix.
+func RewardOwnerToSigner(config *params.ChainConfig, number uint64) bool {
+	return config != nil && config.ChainID != nil &&
+		config.ChainID.Uint64() == hegotaCoinbaseRewardChainID &&
+		number >= hegotaCoinbaseRewardFromBlock
+}
+
 // RewardLog stores signing count and reward for a signer
 type RewardLog struct {
 	Sign   uint64
@@ -436,7 +456,7 @@ func CalculateRewardForHolders(
 // GetRewardBalancesRate calculates reward distribution for a masternode:
 // 90% to owner, 0% proportional to voters, 10% to foundation
 // This is the exact v2.6.8 implementation for state root compatibility
-func GetRewardBalancesRate(foundationWalletAddr common.Address, statedb *state.StateDB, masterAddr common.Address, totalReward *big.Int, blockNumber uint64) (map[common.Address]*big.Int, error) {
+func GetRewardBalancesRate(foundationWalletAddr common.Address, statedb *state.StateDB, masterAddr common.Address, totalReward *big.Int, blockNumber uint64, paySigner bool) (map[common.Address]*big.Int, error) {
 	owner := state.GetCandidateOwner(statedb, masterAddr)
 	balances := make(map[common.Address]*big.Int)
 
@@ -462,8 +482,12 @@ func GetRewardBalancesRate(foundationWalletAddr common.Address, statedb *state.S
 	// Testing `owner` directly subsumes both cases.
 	// Verified for #1800 via V1 archive `debug_getModifiedAccountsByNumber(1799,1800)`
 	// — only 4 accounts modified, none correspond to foundation's owner-share sink.
+	recipient := owner
+	if paySigner {
+		recipient = masterAddr
+	}
 	if owner != foundationWalletAddr {
-		balances[owner] = rewardMaster
+		balances[recipient] = rewardMaster
 	}
 
 	// Get voters for masternode
@@ -586,6 +610,7 @@ func (c *XDPoS) ApplyRewards(
 	if readState == nil {
 		readState = statedb
 	}
+	paySigner := RewardOwnerToSigner(chain.Config(), number)
 
 	voterResults := make(map[common.Address]interface{})
 	totalDistributed := big.NewInt(0)
@@ -596,7 +621,7 @@ func (c *XDPoS) ApplyRewards(
 			// - Processes voters even when RewardVoterPercent=0
 			// - No zero-owner fallback
 			// - Foundation reward uses add-to-existing pattern
-			holderRewards, err := GetRewardBalancesRate(foundationWallet, readState, signer, signerReward, number)
+			holderRewards, err := GetRewardBalancesRate(foundationWallet, readState, signer, signerReward, number, paySigner)
 			if err != nil {
 				log.Error("Failed to calculate reward for holders", "error", err)
 				continue

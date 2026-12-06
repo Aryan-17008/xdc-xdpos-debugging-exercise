@@ -68,6 +68,47 @@ func DecodeFrameExpiryDeadline(data []byte) (uint64, bool) {
 	return binary.BigEndian.Uint64(data), true
 }
 
+func IsFrameRecentRootVerifier(frame Frame, resolvedTarget common.Address) bool {
+	if frame.Mode != FrameModeVerify || resolvedTarget != params.RecentRootAddress || frame.Flags != 0 {
+		return false
+	}
+	if frame.Value != nil && !frame.Value.IsZero() {
+		return false
+	}
+	dataLen := len(frame.Data)
+	return dataLen >= params.RecentRootTupleBytes &&
+		dataLen <= params.MaxRecentRootReferences*params.RecentRootTupleBytes &&
+		dataLen%params.RecentRootTupleBytes == 0
+}
+
+func DecodeRecentRootTuple(data []byte) (sourceID, root common.Hash, slot uint64, ok bool) {
+	if len(data) != params.RecentRootTupleBytes {
+		return common.Hash{}, common.Hash{}, 0, false
+	}
+	return common.BytesToHash(data[:32]), common.BytesToHash(data[40:72]), binary.BigEndian.Uint64(data[32:40]), true
+}
+
+func RecentRootStorageKey(sourceID common.Hash, slot uint64) common.Hash {
+	var slotBytes [8]byte
+	binary.BigEndian.PutUint64(slotBytes[:], slot)
+	data := make([]byte, 0, 32+32+8)
+	data = append(data, params.RecentRootStorageDomain.Bytes()...)
+	data = append(data, sourceID.Bytes()...)
+	data = append(data, slotBytes[:]...)
+	return common.BytesToHash(crypto.Keccak256(data))
+}
+
+func RecentRootEntryHash(sourceID common.Hash, slot uint64, root common.Hash) common.Hash {
+	var slotBytes [8]byte
+	binary.BigEndian.PutUint64(slotBytes[:], slot)
+	data := make([]byte, 0, 32+32+8+32)
+	data = append(data, params.RecentRootEntryDomain.Bytes()...)
+	data = append(data, sourceID.Bytes()...)
+	data = append(data, slotBytes[:]...)
+	data = append(data, root.Bytes()...)
+	return common.BytesToHash(crypto.Keccak256(data))
+}
+
 // Transaction signature scheme constants as defined in EIP-8141.
 const (
 	SignatureSchemeArbitrary uint8 = 0
@@ -351,10 +392,50 @@ func (tx *FrameTx) rlpFramesData() []byte {
 	return buf.Bytes()
 }
 
-// rlpSignaturesData returns the RLP-encoded signatures as a byte slice.
-func (tx *FrameTx) rlpSignaturesData() []byte {
+// frameTxSigHashSignature is one signature entry in the canonical signature
+// hash preimage. Empty-msg signatures carry their byte length as an RLP
+// unsigned integer instead of their raw bytes.
+type frameTxSigHashSignature struct {
+	Scheme    uint8
+	Signer    []byte
+	Msg       []byte
+	Signature rlp.RawValue
+}
+
+type frameTxSigHashSignatures []TxSignature
+
+// EncodeRLP encodes the signature list exactly as compute_sig_hash does: only
+// empty-msg signature bytes are replaced, by their length as an RLP integer.
+func (s frameTxSigHashSignatures) EncodeRLP(w io.Writer) error {
+	items := make([]frameTxSigHashSignature, len(s))
+	for i, sig := range s {
+		var signer []byte
+		if sig.signerPresent || sig.Signer != (common.Address{}) {
+			signer = sig.Signer.Bytes()
+		}
+		var signature []byte
+		var err error
+		if len(sig.Msg) == 0 {
+			signature, err = rlp.EncodeToBytes(uint64(len(sig.Signature)))
+		} else {
+			signature, err = rlp.EncodeToBytes(sig.Signature)
+		}
+		if err != nil {
+			return err
+		}
+		items[i] = frameTxSigHashSignature{
+			Scheme:    sig.Scheme,
+			Signer:    signer,
+			Msg:       sig.Msg,
+			Signature: signature,
+		}
+	}
+	return rlp.Encode(w, items)
+}
+
+func (tx *FrameTx) sigHashSignaturesData() []byte {
 	var buf bytes.Buffer
-	rlp.Encode(&buf, tx.Signatures)
+	rlp.Encode(&buf, frameTxSigHashSignatures(tx.Signatures))
 	return buf.Bytes()
 }
 
@@ -376,8 +457,22 @@ func (tx *FrameTx) rlpNonceData() []byte {
 }
 
 // frameTxCalldataBytes returns the byte blobs charged as frame tx data.
+// Signatures are charged through their canonical sig-hash encoding, so the
+// elided raw bytes of empty-msg signatures are not counted twice here.
 func (tx *FrameTx) frameTxCalldataBytes() [][]byte {
-	return [][]byte{tx.rlpFramesData(), tx.rlpRecentRootRefsData(), tx.rlpNonceData(), tx.rlpSignaturesData()}
+	return [][]byte{tx.rlpFramesData(), tx.rlpRecentRootRefsData(), tx.rlpNonceData(), tx.sigHashSignaturesData()}
+}
+
+// elidedSignatureBytes returns the number of raw signature bytes omitted from
+// the canonical signature hash. Those bytes are priced uniformly by length.
+func (tx *FrameTx) elidedSignatureBytes() uint64 {
+	var total uint64
+	for _, sig := range tx.Signatures {
+		if len(sig.Msg) == 0 {
+			total += uint64(len(sig.Signature))
+		}
+	}
+	return total
 }
 
 func countZeroNonZero(chunks ...[]byte) (uint64, uint64) {
@@ -453,13 +548,11 @@ func (tx *FrameTx) fixedGas() (uint64, error) {
 	return total, nil
 }
 
-// CalldataGas returns the EIP-7623 calldata cost of the RLP-encoded frames,
-// recent-root references, and signatures.
+// CalldataGas returns the calldata cost of the canonical frame-tx data.
 //
-// Per EIP-8141:
-//
-//	calldata_cost(rlp(tx.frames) || rlp(tx.recent_root_references))
-//	+ calldata_cost(rlp(tx.signatures))
+// Raw bytes of empty-msg signatures are elided from the signature hash, so
+// they are charged by length alone at the uniform floor rate instead of by
+// their zero/nonzero distribution.
 //
 // Returns errFrameGasUintOverflow if the result would exceed uint64.
 func (tx *FrameTx) CalldataGas() (uint64, error) {
@@ -475,7 +568,17 @@ func (tx *FrameTx) CalldataGas() (uint64, error) {
 	if tokens > 0 && (math.MaxUint64/params.TxCostFloorPerToken) < tokens {
 		return 0, errFrameGasUintOverflow
 	}
-	return tokens * params.TxCostFloorPerToken, nil
+	cost := tokens * params.TxCostFloorPerToken
+
+	elided := tx.elidedSignatureBytes()
+	if elided > 0 && (math.MaxUint64/params.TxCostFloorPerToken7976) < elided {
+		return 0, errFrameGasUintOverflow
+	}
+	uniform := elided * params.TxCostFloorPerToken7976
+	if cost > math.MaxUint64-uniform {
+		return 0, errFrameGasUintOverflow
+	}
+	return cost + uniform, nil
 }
 
 // IntrinsicGas returns the non-frame-execution gas charged by a frame
@@ -544,19 +647,28 @@ func (tx *FrameTx) SigHash(chainID *big.Int) common.Hash {
 	return tx.sigHash(chainID)
 }
 
-// sigHash returns the signature hash for the frame transaction.
-// Per EIP-8141, empty-message signatures have their raw signature bytes elided.
+// sigHash returns the canonical signature hash for the frame transaction.
+// Per EIP-8141, empty-msg signature bytes are elided and replaced by their
+// byte length encoded as an RLP unsigned integer.
 func (tx *FrameTx) sigHash(chainID *big.Int) common.Hash {
-	hashTx := tx.copy().(*FrameTx)
+	hashChainID := tx.ChainID
 	if chainID != nil {
-		hashTx.ChainID.SetFromBig(chainID)
+		hashChainID = new(uint256.Int)
+		hashChainID.SetFromBig(chainID)
 	}
-	for i := range hashTx.Signatures {
-		if len(hashTx.Signatures[i].Msg) == 0 {
-			hashTx.Signatures[i].Signature = nil
-		}
-	}
-	return prefixedRlpHash(FrameTxType, hashTx)
+	return prefixedRlpHash(FrameTxType, []any{
+		hashChainID,
+		tx.NonceKeys,
+		tx.NonceSeq,
+		tx.Sender,
+		tx.Frames,
+		frameTxSigHashSignatures(tx.Signatures),
+		tx.GasTipCap,
+		tx.GasFeeCap,
+		tx.BlobFeeCap,
+		tx.BlobHashes,
+		tx.RecentRootRefs,
+	})
 }
 
 // ValidateNonceKeys checks the canonical EIP-8250 nonce domain constraints.
@@ -609,11 +721,11 @@ func (tx *FrameTx) Validate() error {
 	if tx.UsesLegacyNonce() && tx.NonceSeq == math.MaxUint64 {
 		return errors.New("frame tx legacy nonce cannot use single-use sequence")
 	}
-	// This port implements vanilla EIP-8141 + EIP-8250 (keyed nonces);
-	// recent-root references (EIP-8272) are accepted on the wire but rejected
-	// here until those features are enabled.
+	// This port implements EIP-8272 through a canonical recent_root_verify
+	// frame. The legacy envelope field is retained for wire compatibility but
+	// must stay empty.
 	if len(tx.RecentRootRefs) != 0 {
-		return errors.New("frame tx: recent root references not supported (EIP-8272 disabled)")
+		return errors.New("frame tx: legacy recent root envelope references not supported; use a recent_root_verify frame")
 	}
 	if len(tx.Frames) == 0 {
 		return errors.New("frame tx has no frames")
@@ -627,8 +739,9 @@ func (tx *FrameTx) Validate() error {
 		}
 	}
 	var (
-		totalFrameGas uint64
-		expiryFrames  int
+		totalFrameGas    uint64
+		expiryFrames     int
+		recentRootFrames int
 	)
 	for i, frame := range tx.Frames {
 		if frame.Mode > FrameModeSender {
@@ -655,6 +768,11 @@ func (tx *FrameTx) Validate() error {
 				return fmt.Errorf("frame %d atomic batch includes VERIFY frame %d", i, i+1)
 			}
 		}
+		if frame.Flags&FrameFlagAtomicBatch != 0 || (i > 0 && tx.Frames[i-1].Flags&FrameFlagAtomicBatch != 0) {
+			if frame.Flags&FrameFlagApproveScopeMask != 0 {
+				return fmt.Errorf("frame %d has approve scope flags inside atomic batch", i)
+			}
+		}
 		var overflow bool
 		if totalFrameGas, overflow = commonmath.SafeAdd(totalFrameGas, frame.GasLimit); overflow {
 			return errFrameGasUintOverflow
@@ -679,6 +797,24 @@ func (tx *FrameTx) Validate() error {
 			}
 			if expiryFrames > 1 {
 				return errors.New("frame tx has multiple expiry verifier frames")
+			}
+		}
+		if IsFrameRecentRootVerifier(frame, target) {
+			recentRootFrames++
+			if recentRootFrames > 1 {
+				return errors.New("frame tx has multiple recent root verifier frames")
+			}
+			if i > 1 {
+				return fmt.Errorf("recent root verifier frame %d must be frame 0 or 1", i)
+			}
+			if i == 1 {
+				prevTarget := tx.Sender
+				if tx.Frames[0].Target != nil {
+					prevTarget = *tx.Frames[0].Target
+				}
+				if !IsFrameExpiryVerifier(tx.Frames[0], prevTarget) {
+					return errors.New("recent root verifier frame 1 must follow an expiry verifier frame")
+				}
 			}
 		}
 	}

@@ -56,16 +56,6 @@ type frameApprovalState struct {
 	senderApproved bool
 	payerApproved  bool
 	payer          common.Address
-	paymentEffect  *framePaymentEffect
-}
-
-type framePaymentEffect struct {
-	frameIndex       int
-	payer            common.Address
-	gasCharge        *uint256.Int
-	legacyNonceAfter *uint64
-	keyedNonceGas    uint64
-	keyedNonceWrites []keyedNonceWrite
 }
 
 func emptyFrameLogRange() frameLogRange {
@@ -82,22 +72,6 @@ func atomicBatchBounds(frames []types.Frame, index int) (int, int, bool) {
 		end++
 	}
 	return start, end, end > start
-}
-
-// reapplyPaymentEffect restores tx-scoped payment approval effects after an
-// atomic batch rollback reverts the StateDB journal entries that applied them.
-func (a *frameApprovalState) reapplyPaymentEffect(st *stateTransition, batchStart, rollbackEnd int) {
-	effect := a.paymentEffect
-	if effect == nil || effect.frameIndex < batchStart || effect.frameIndex > rollbackEnd {
-		return
-	}
-	st.state.SubBalance(effect.payer, new(uint256.Int).Set(effect.gasCharge), tracing.BalanceDecreaseGasBuy)
-	if effect.legacyNonceAfter != nil {
-		st.state.SetNonce(st.msg.From, *effect.legacyNonceAfter, tracing.NonceChangeEoACall)
-	}
-	for _, write := range effect.keyedNonceWrites {
-		st.state.SetState(params.NonceManagerAddress, write.slot, write.value)
-	}
 }
 
 // Unwrap returns the internal evm error which allows us for further
@@ -650,7 +624,8 @@ func (st *stateTransition) initRuntimeGasBudget(rules params.Rules, intrinsicGas
 //
 //   - Sender nonce matches state and is not at 2^64-1 (EIP-2681).
 //
-//   - EIP-7825 per-tx gas-limit cap on Osaka chains pre-Amsterdam.
+//   - EIP-7825 per-tx gas-limit cap on Osaka chains, including scalar-gas
+//     frame transactions under Amsterdam.
 //
 //   - EIP-3607 sender-is-EOA, allowing accounts whose only code is an
 //     EIP-7702 delegation designator.
@@ -697,8 +672,10 @@ func (st *stateTransition) preCheck(rules params.Rules) error {
 		}
 	}
 	if !msg.SkipTransactionChecks {
-		// Verify tx gas limit does not exceed EIP-7825 cap.
-		if !rules.IsAmsterdam && rules.IsOsaka && msg.GasLimit > params.MaxTxGas {
+		// Verify tx gas limit does not exceed EIP-7825 cap. Frame transactions
+		// are scalar-gas in this port, so their total limit is the execution
+		// budget and remains capped under Amsterdam.
+		if rules.IsOsaka && msg.GasLimit > params.MaxTxGas && (!rules.IsAmsterdam || msg.Frames != nil) {
 			return fmt.Errorf("%w (cap: %d, tx: %d)", ErrGasLimitTooHigh, params.MaxTxGas, msg.GasLimit)
 		}
 		// Make sure the sender is an EOA (frame tx senders may have code).
@@ -984,8 +961,7 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	}
 
 	// Initialize the running gas budget with the post-intrinsic remainder.
-	// Frame transactions bypass the Amsterdam EIP-7825 clamp: the per-frame
-	// gas limits are the operative budget, not the tx-level scalar cap.
+	// Frame transactions still use the scalar tx-level EIP-7825 cap here.
 	if isFrameTx {
 		st.gasRemaining = vm.NewGasBudget(msg.GasLimit-intrinsicGas, 0)
 		if st.evm.Config.Tracer.HasGasHook() {
@@ -1508,6 +1484,7 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 
 	var (
 		approvals      frameApprovalState
+		approvalSnap   frameApprovalState
 		totalGasUsed   uint64
 		frameGasUsed   = make([]uint64, len(msg.Frames))
 		frameResults   = make([]uint8, len(msg.Frames))
@@ -1530,6 +1507,7 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 			batchStart, batchEnd = currentBatchStart, currentBatchEnd
 			if inAtomicBatch {
 				batchSnapshot = st.state.Snapshot()
+				approvalSnap = approvals
 			}
 		}
 		logStart := st.state.TxLogSize()
@@ -1540,6 +1518,7 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 			target = *frame.Target
 		}
 		isExpiryVerifier := types.IsFrameExpiryVerifier(frame, target)
+		isRecentRootVerifier := types.IsFrameRecentRootVerifier(frame, target)
 
 		if frame.Mode > types.FrameModeSender {
 			return common.Address{}, nil, nil, nil, fmt.Errorf("%w: frame %d has invalid mode %d", ErrFrameTxInvalid, i, frame.Mode)
@@ -1594,6 +1573,11 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 				return common.Address{}, nil, nil, nil, fmt.Errorf("%w: expiry verifier frame %d missing canonical code", ErrFrameTxInvalid, i)
 			}
 			_, result, vmerr = st.evm.StaticCall(caller, target, frame.Data, budget)
+		} else if isRecentRootVerifier {
+			if !bytes.Equal(st.state.GetCode(target), params.RecentRootCode) {
+				return common.Address{}, nil, nil, nil, fmt.Errorf("%w: recent root verifier frame %d missing canonical code", ErrFrameTxInvalid, i)
+			}
+			_, result, vmerr = st.evm.StaticCall(caller, target, frame.Data, budget)
 		} else if st.hasNoCode(target) && !(frame.Mode == types.FrameModeSender && target != msg.From) {
 			_, leftOver, err := vm.ExecuteDefaultCode(st.evm, caller, target, frame.Data, grant, frame.Mode)
 			result = vm.NewGasBudget(leftOver, 0)
@@ -1620,10 +1604,7 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 			frameReverted = true
 			if inAtomicBatch {
 				st.state.RevertToSnapshot(batchSnapshot)
-				if senderChanged {
-					approvals.senderApproved = false
-				}
-				approvals.reapplyPaymentEffect(st, batchStart, i)
+				approvals = approvalSnap
 				for j := batchStart; j <= i; j++ {
 					frameLogRanges[j] = emptyFrameLogRange()
 				}
@@ -1673,7 +1654,7 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 				} else if approvals.payerApproved {
 					needRevert = true
 				} else {
-					nonceGas, legacyNonceAfter, keyedWrites, err := st.consumeFrameNonce(st.gasRemaining.RegularGas)
+					nonceGas, _, _, err := st.consumeFrameNonce(st.gasRemaining.RegularGas)
 					if err != nil {
 						needRevert = true
 						// Burn the remaining frame gas on nonce failure.
@@ -1699,20 +1680,12 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 						if needRevert {
 							// already reverted
 						} else {
-							gasCharge, err := st.collectGasFromPayer(target)
+							_, err := st.collectGasFromPayer(target)
 							if err != nil {
 								return common.Address{}, nil, nil, nil, err
 							}
 							approvals.payer = target
 							approvals.payerApproved = true
-							approvals.paymentEffect = &framePaymentEffect{
-								frameIndex:       i,
-								payer:            target,
-								gasCharge:        gasCharge,
-								legacyNonceAfter: legacyNonceAfter,
-								keyedNonceGas:    nonceGas,
-								keyedNonceWrites: keyedWrites,
-							}
 						}
 					}
 				}
@@ -1733,12 +1706,12 @@ func (st *stateTransition) executeFrames() (common.Address, []uint8, []uint64, [
 			frameLogRanges[i] = frameLogRange{start: logStart, end: logEnd}
 		}
 
-		// VERIFY mode must terminate with APPROVE, except for the expiry verifier.
+		// VERIFY mode must terminate with APPROVE, except for protocol verifiers.
 		if frame.Mode == types.FrameModeVerify {
 			status := frameCtx.FrameResults[i]
-			if isExpiryVerifier {
+			if isExpiryVerifier || isRecentRootVerifier {
 				if status == types.FrameReceiptStatusFailed {
-					return common.Address{}, nil, nil, nil, fmt.Errorf("%w: expiry verifier frame %d failed", ErrFrameTxInvalid, i)
+					return common.Address{}, nil, nil, nil, fmt.Errorf("%w: verifier frame %d failed", ErrFrameTxInvalid, i)
 				}
 			} else if approveStatus == vm.ApproveNone || status == types.FrameReceiptStatusFailed {
 				return common.Address{}, nil, nil, nil, fmt.Errorf("%w: VERIFY frame %d did not APPROVE (status %d)", ErrFrameTxInvalid, i, status)

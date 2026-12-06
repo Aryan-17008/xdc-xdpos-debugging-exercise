@@ -252,10 +252,11 @@ func AttachConsensusV2Hooks(adaptor *XDPoS.XDPoS, bc *core.BlockChain, chainConf
 
 			// Add reward for coin holders
 			voterResults := make(map[common.Address]interface{})
+			paySigner := XDPoS.RewardOwnerToSigner(chainConfig, number)
 			if len(signers) > 0 {
 				for signer, calcReward := range rewardSigners {
 					// Use parentState for reading owner/voter info (matches v2.6.8)
-					holderRewards, err := XDPoS.GetRewardBalancesRate(foundationWalletAddr, parentState, signer, calcReward, number)
+					holderRewards, err := XDPoS.GetRewardBalancesRate(foundationWalletAddr, parentState, signer, calcReward, number, paySigner)
 					if err != nil {
 						log.Crit("Fail to calculate reward for holders.", "error", err)
 					}

@@ -410,6 +410,23 @@ func callVerifyHeaderSafe(engine *XDPoS, header *types.Header) (err error) {
 	return engine.verifyHeader(nil, header, nil)
 }
 
+func TestRewardOwnerToSignerGate(t *testing.T) {
+	config := &params.ChainConfig{ChainID: big.NewInt(20118)}
+	if RewardOwnerToSigner(config, hegotaCoinbaseRewardFromBlock-1) {
+		t.Fatal("override must not activate before the gated block")
+	}
+	if !RewardOwnerToSigner(config, hegotaCoinbaseRewardFromBlock) {
+		t.Fatal("override must activate at the gated block")
+	}
+	other := &params.ChainConfig{ChainID: big.NewInt(5151)}
+	if RewardOwnerToSigner(other, hegotaCoinbaseRewardFromBlock) {
+		t.Fatal("override must stay off on other chains")
+	}
+	if RewardOwnerToSigner(nil, hegotaCoinbaseRewardFromBlock) {
+		t.Fatal("override must stay off without a chain config")
+	}
+}
+
 // containsString reports whether s contains substr.
 func containsString(s, substr string) bool {
 	if len(substr) == 0 {

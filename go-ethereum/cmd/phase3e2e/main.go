@@ -280,16 +280,15 @@ func main() {
 		return h
 	}
 
-	// Fund the sender (1 ETH covers deploys + gas). Wait for the receipt —
-	// a later nonce read races reorgs on this network.
-	// 3 ETH: covers the 4 deploys (one carries 0.5 ETH value to the
-	// approver) plus scenario txs whose sponsor-upfront check reserves
-	// gasLimit x feeCap at high PHASE3_PRICE_GWEI.
-	// 2026-11-21 dust-scale funding (faucet key lost; sealer-1 has 0.01316
-	// XDC total): 0.0098 XDC covers deploy reservations (4 x 100k x 13 gwei),
-	// the 0.004 XDC approver deploy value, and txA's 0.0052 XDC upfront.
+	// Fund the sender and wait for the receipt — a later nonce read races
+	// reorgs on this network. 0.06 XDC covers the 4 deploys at the Amsterdam
+	// floor (4 x 260k x 20 gwei = 0.0208 XDC), the 0.01 XDC approver deploy
+	// value and txA's sponsor upfront reservation, with headroom. It is
+	// affordable once epoch rewards reach the sealer coinbase (or from any
+	// funded key); the 2026-11-21 0.0098 XDC dust recipe OOG-reverted deploys
+	// because its 100k deploy gasLimit was below the ~207k Amsterdam floor.
 	if envOr("PHASE3_SKIP_FUND", "") != "1" {
-		fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(9.8e15), 250000, nil)
+		fundHash := sendLegacy(legacyNonce(faucet), &sender, big.NewInt(0).SetUint64(6e16), 250000, nil)
 		fmt.Printf("funding tx %s\n", fundHash.Hex())
 		if rec := waitReceipt(fundHash); rec.Status != 1 {
 			fmt.Printf("FAIL: sender funding tx %s status %d\n", fundHash.Hex(), rec.Status)
@@ -324,7 +323,7 @@ func main() {
 	}
 
 	deployFromSender := func(code []byte, value *big.Int) common.Address {
-		tx := types.NewContractCreation(nonce, value, 100000, big.NewInt(txPriceWei), code)
+		tx := types.NewContractCreation(nonce, value, 260000, big.NewInt(txPriceWei), code)
 		nonce++
 		signed, err := types.SignTx(tx, signer155, key)
 		if err != nil {
@@ -358,13 +357,13 @@ func main() {
 	// (balance read at block assembly) silently skips the very tx meant to
 	// fund it. Creation runs the init wrapper, not the runtime, so no
 	// APPROVE executes and the deployer's balance covers value + gas.
-	approver := deployFromSender(mkInit(approvePayCode), big.NewInt(0).SetUint64(4e15))
+	approver := deployFromSender(mkInit(approvePayCode), big.NewInt(0).SetUint64(1e16))
 
-	// The approver's 0.5 ETH arrived with its deploy (see above). The
-	// sponsor upfront check for txC reads this balance at block-assembly
-	// time; the deploy receipt is confirmed before we proceed, so the
-	// balance is canonical by then.
-	fmt.Printf("funded approver %s with 0.5 ETH (at deploy)\n", approver.Hex())
+	// The approver's 0.01 XDC arrived with its deploy (see above) — enough
+	// for txC's 280k gasLimit x 20 gwei sponsor-upfront reservation. The
+	// deploy receipt is confirmed before we proceed, so the balance is
+	// canonical by then.
+	fmt.Printf("funded approver %s with 0.01 XDC (at deploy)\n", approver.Hex())
 
 	bogota := types.NewBogotaSigner(chainID)
 	// NonceKeys nil = legacy nonce domain: the pool orders against the sender

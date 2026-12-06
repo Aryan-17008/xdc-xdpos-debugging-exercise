@@ -556,6 +556,20 @@ func TestFrameTxAtomicBatchPreservesApprovalEffects(t *testing.T) {
 	}
 }
 
+func TestFrameTxAtomicBatchApproveRejectedBeforeExecution(t *testing.T) {
+	_, _, config := newFrameTestEnv()
+	sender := common.HexToAddress("0x1111")
+	target := common.HexToAddress("0x2222")
+
+	tx := newFrameTx(config, 0, sender, []types.Frame{
+		{Mode: types.FrameModeSender, Flags: types.FrameFlagAtomicBatch | types.FrameFlagApproveExecution, GasLimit: 50000},
+		{Mode: types.FrameModeSender, Target: &target, GasLimit: 50000},
+	})
+	if _, err := TransactionToMessage(tx, types.LatestSigner(config), big.NewInt(params.InitialBaseFee)); err == nil {
+		t.Fatal("expected transaction conversion to reject APPROVE inside atomic batch")
+	}
+}
+
 // TestFrameTxSenderNotApproved tests that SENDER mode before sender approval fails.
 func TestFrameTxSenderNotApproved(t *testing.T) {
 	evm, statedb, config := newFrameTestEnv()
@@ -1402,5 +1416,52 @@ func TestFrameTxOsakaGasCap(t *testing.T) {
 	}
 	if !errors.Is(err, ErrGasLimitTooHigh) {
 		t.Errorf("expected ErrGasLimitTooHigh, got: %v", err)
+	}
+}
+
+// TestFrameTxAmsterdamGasCap verifies scalar-gas frame transactions remain
+// subject to the EIP-7825 cap after Amsterdam activates.
+func TestFrameTxAmsterdamGasCap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		gas     uint64
+		wantErr bool
+	}{
+		{"below-cap", params.MaxTxGas - 1, false},
+		{"at-cap", params.MaxTxGas, false},
+		{"above-cap", params.MaxTxGas + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evm, statedb, config := newFrameTestEnv()
+			config.AmsterdamTime = new(uint64)
+
+			sender := common.HexToAddress("0xbbbb")
+			statedb.SetBalance(sender, uint256.NewInt(1e18), tracing.BalanceChangeUnspecified)
+
+			msg := &Message{
+				From:              sender,
+				GasLimit:          tc.gas,
+				GasFeeCap:         uint256.NewInt(uint64(params.InitialBaseFee)),
+				GasTipCap:         new(uint256.Int),
+				GasPrice:          uint256.NewInt(uint64(params.InitialBaseFee)),
+				BlobGasFeeCap:     new(uint256.Int),
+				Value:             new(uint256.Int),
+				SkipNonceChecks:   true,
+				FrameFloorDataGas: 1,
+				Frames: []types.Frame{
+					{Mode: types.FrameModeDefault, GasLimit: tc.gas - 1},
+				},
+			}
+			rules := config.Rules(evm.Context.BlockNumber, evm.Context.Random != nil, evm.Context.Time)
+			st := newStateTransition(evm, msg, NewGasPool(30_000_000), common.Address{})
+			err := st.preCheck(rules)
+			if tc.wantErr {
+				if !errors.Is(err, ErrGasLimitTooHigh) {
+					t.Fatalf("expected ErrGasLimitTooHigh, got: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected preCheck error: %v", err)
+			}
+		})
 	}
 }
