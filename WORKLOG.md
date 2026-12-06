@@ -1259,3 +1259,181 @@ boundary (~900 blocks); (4) fund phase3 sender from a rewarded coinbase and
 re-run the A/B/C suite with deploy gasLimit back at >= 260k; (5) update PR
 #224 progress report with this finding (genuine fork bug, #894 family, with
 measured evidence chain).
+
+## 2026-11-28 — handoff from 2026-11-23: reward flow verified, coinbase-recipient fallback prepared
+
+Handoff state (2026-11-23 scorecard): the three-layer signing-tx fix in
+54b0400 is LIVE-VERIFIED — 0x89-target zero-gas signing txs in ~1/10 blocks,
+coinbase nonces climbing, all 4 sealers healthy. HookReward is paying at
+epoch boundaries 67372 / 68272 / 69172 / 70072 / 70972 (node1 log lines
+86308-86311 and 107335-107350 for the last two). Measured per epoch:
+4 signers x 1124.999999999999999998 XDC to candidate-owner
+0x0bb82E2E2C222C3D96a4468c2DdAe10b999Bfb53 + 4 x 124.999999999999999998
+XDC to foundation 0x514b1e1D0Be836DadA78496bB82AFfC8C4220EE5 = 5000 XDC.
+
+BLOCKER (recipient gap): both recipients are harness addresses with no
+reachable key (accounts file has zero non-null privateKeys; no keystore, no
+fork-source key, no web hit). Coinbases still hold dust, so the net has money
+but none of it is spendable by us. Preferred route remains asking the mentor
+for 0x0bb8's key (zero consensus risk).
+
+FALLBACK PREPARED (uncommitted, NOT built into the active binary yet):
+chain-id/height-gated demo override in
+go-ethereum/consensus/XDPoS/reward.go (RewardOwnerToSigner, activation
+20118 @ block 71872) + its two call sites in reward.go ApplyRewards and
+eth/hooks/engine_v2_hooks.go AttachConsensusV2Hooks. From 71872 the 90%
+owner share goes to the signing masternode (= sealer coinbase) instead of
+0x0bb8; the canonical "owner == foundation -> skip" parity guard and the
+10% foundation cut are unchanged. Historical state roots, other chains and
+all pre-71872 blocks are untouched. Activation recipe (only if the mentor
+cannot supply the key): `cd go-ethereum && go build -o build/bin/geth
+./cmd/geth`, then stop/start all 4 sealers via `ItWorksinMyLocal/run-hegota.sh`
+BEFORE 71872 (the next epoch after the observed 70972 payout, ~30 min from
+the 71006 shutdown tip). Verify at 71872 that HookReward: AddBalance names
+the coinbase, then fund the phase3 sender and replay A/B/C with deploy
+gasLimit >= 260k. gofmt + `go test ./consensus/XDPoS ./eth/hooks -run
+'Reward|Hook'` + `go build ./...` all pass; TestRewardOwnerToSignerGate
+covers the gate. No commit made (per user's commit gate).
+
+PR STATUS CORRECTION: XDCIndia/ItWorksinMyLocal#224 is MERGED — it cannot be
+updated in place. The three-layer finding + reward-flow evidence needs a
+follow-up PR (or a comment on #224) after the user decides. Other mentor
+items unchanged: Besu Apothem bug report (two proven defects), junk SkyNet
+record 4f5a6681 admin deletion.
+
+PHASE-3 DRIVER UN-DUSTED (uncommitted, cmd/phase3e2e/main.go): deploy gasLimit
+100000 -> 260000 (Amsterdam ~207k floor), sender funding 0.0098 -> 0.06 XDC,
+approver pre-fund 0.004 -> 0.01 XDC (covers txC's 280k x 20 gwei upfront),
+stale "0.5 ETH" comments corrected. `go build ./...` green.
+
+REPLAY RUNBOOK once a funded key exists (mentor key or post-71872 coinbase):
+1. `cd ~/xdc-xdpos-debugging-exercise/go-ethereum && go build -o build/bin/geth ./cmd/geth`
+   then `cd ../ItWorksinMyLocal && ./run-hegota.sh stop && ./run-hegota.sh start`
+   — only for the coinbase-patch route, and ONLY before block 71872 (all four
+   sealers must switch together; no historical state root changes).
+2. Wait for block >= 71872; confirm `HookReward: AddBalance` now names a
+   sealer coinbase (e.g. 0x531E6f...b54) and check its balance via
+   `eth_getBalance`.
+3. Extract the hg-1 key from `accounts/accounts-20118.json` (accounts[0].privateKey)
+   and run from go-ethereum:
+   `KEYED_FAUND_KEY=$(python3 -c "import json;print(json.load(open('../ItWorksinMyLocal/accounts/accounts-20118.json'))['accounts'][0]['privateKey'])") PHASE3_RPC=http://127.0.0.1:8711,http://127.0.0.1:8712,http://127.0.0.1:8713,http://127.0.0.1:8714 PHASE3_PRICE_GWEI=13 PHASE3_TIP_GWEI=1 go run ./cmd/phase3e2e`
+   (use the mentor-supplied key instead if the recipient gap is solved that way).
+4. Expect A/B/C PASS with deploy receipts status=1 and frame statuses
+   [1/100, 1/110932, 0/6, 2/0]; capture stdout to evidence/.
+
+## 2026-12-02 — EIP-8272 chain-level e2e PASS; chain-51 live devnet still slot-blocked
+
+Reclaimed ~6 GB by deleting stale `ItWorksinMyLocal/nodes/eip51-*` and
+`eip51pg-*` datadirs (preserved keystores/scripts/genesis), then rebuilt the
+stale 2026-11-23 geth binary:
+
+    cd go-ethereum && go build -o build/bin/geth ./cmd/geth
+
+Build green; binary now 2026-12-02 13:05. Focused tests green:
+`go test ./core/types -run RecentRoot` and `go test ./core -run RecentRoot`.
+
+Added `go-ethereum/core/recent_root_chain_e2e_test.go`:
+- Block 1 (slot 1): legacy 64-byte `salt||root` write to
+  `params.RecentRootAddress`.
+- Block 2 (slot 2): signed `FrameTx` with `recent_root_verify` VERIFY frame
+  referencing `(source_id, slot 1, root)`, self APPROVE, SENDER frame.
+- PASS accept + wrong-root reject + current-slot reject. Command:
+  `go test ./core -run 'TestEIP8272RecentRootChain' -count=1 -v`.
+- Chain E2E vector: source_id `0x946b4f2f…dcdc0ad`, storage_key
+  `0xf7454a3f…88d7f0`, entry_hash `0x60ec3ceb…8fdac51`, root `0x…02`.
+- Spec reference vector (source_id `0xb938…ca85`, slot 1, root 2,
+  storage_key `0x5f02…74c3`, entry_hash `0x0a0d…51b8`) passes
+  `TestRecentRootSpecVector`.
+
+Then added `go-ethereum/eth/catalyst/recent_root_devnet_test.go`: an
+in-process engine-API devnet e2e that starts a real `eth.Ethereum`, predeploys
+the canonical recent-root code, and drives `testing_commitBlockV1` with
+explicit slot numbers. It writes the root in slot 1 and accepts the
+`recent_root_verify` frame in slot 2 through the real miner/txpool payload
+builder: `go test ./eth/catalyst -run TestEIP8272RecentRootDevnetE2E -count=1`.
+PASS line matches the chain-generation e2e vector.
+
+Evidence:
+- `evidence/eip8272-chain-e2e-2026-12-02.md`
+- `evidence/eip8272-static-vectors-2026-12-02.json`
+- Updated stale `evidence/eip8272-chain51-status-2026-11-28.md`.
+
+Blocker confirmed (no consensus change per direction): XDPoS headers never set
+EIP-7843 `slotNumber` (`core/types/block.go:617`,
+`miner/xdpos_worker.go:518`), so `SLOTNUM` stays 0 and prior-slot references
+cannot pass on chain 51. The stock `--dev` simulated beacon also hardcodes
+slotNumber=0 and only sets it when Amsterdam is the latest fork, so it cannot
+drive this path. The engine-API in-process devnet above supplies advancing
+slot numbers without a consensus change. Native chain-51 still needs XDPoS
+slot mapping (all 4 sealers rebuilt together) if that live path is ever
+required.
+
+## 2026-12-04 — audit F-02 + F-01 fixes; wider failures proven pre-existing
+
+Started the critical audit fixes without touching XDPoS consensus/header/slot
+behavior and without committing.
+
+F-02 (APPROVE inside atomic batch / rollback leak):
+- `core/types/tx_frame.go`: `Validate` now rejects APPROVE scope flags on any
+  atomic-batch frame and on the frame that terminates an atomic chain.
+- `core/state_transition.go`: removed `framePaymentEffect`,
+  `paymentEffect`, and `reapplyPaymentEffect`; added `approvalSnap` captured
+  beside `batchSnapshot`. Atomic-batch rollback now restores both snapshots.
+  This is safe because validation forbids approval changes inside the batch.
+- Added `core/types/tx_frame_atomic_test.go` and
+  `TestFrameTxAtomicBatchApproveRejectedBeforeExecution` in
+  `core/state_transition_frame_test.go`.
+
+F-01 (sigHash / elided signature bytes underpriced):
+- `core/types/tx_frame.go`: empty-`msg` signature entries now commit only an
+  RLP unsigned-integer length, matching EIP-8141 `compute_sig_hash`.
+- `CalldataGas` now prices those elided bytes at
+  `params.TxCostFloorPerToken7976` per byte (uniform `16*len`), with overflow
+  guards. Full EIP-7976 token accounting remains F-03.
+- `core/types/tx_frame_sig.go`: `SignFrameTx` inserts/fills a 65-byte secp
+  placeholder before hashing. Added F-01 regression tests for length
+  commitment and empty-`msg` pricing.
+
+Focused tests pass:
+- `go test ./core/types -run 'TestSignFrameTx|TestFrameTxSigHashCommitsEmptyMsgSignatureLength|TestFrameTxCalldataGasPricesEmptyMsgSignatureByLength|TestFrameTxValidate' -count=1`
+- `go test ./core -run 'TestFrameTxAtomicBatch|TestEOADefaultCode' -count=1`
+
+Wider-suite classification: the red tests are pre-existing and unrelated.
+Added a detached clean `HEAD` worktree and reproduced all of them unchanged:
+`TestBlockEncoding`/EIP-1559/2718/4844 block encoding in `core/types`,
+`TestProcessUBT`/`TestProcessParentBlockHash` in `core`, and
+`TestEIP7910Config` plus the RPC marshal/get tests in `internal/ethapi`.
+`core/vm` and `core/txpool/legacypool` remain green. The baseline worktree was
+removed after verification. No commit or push made.
+
+`go run ./build/ci.go lint` still reports 55 pre-existing issues across XDPoS,
+conformcheck, params/version formatting, and other untouched files. The only
+hit in a touched file is `core/state_transition.go:481 initialBudget` unused,
+which already exists at clean HEAD; F-01/F-02 introduced no new lint findings.
+
+## 2026-12-04 — audit F-04 fix; EIP-7825 frame-tx cap
+
+F-04 (EIP-7825 gas cap bypass under Amsterdam):
+- Confirmed the port's frame transactions are still scalar-gas:
+  `intrinsicGas + sum(frame.GasLimit) == msg.GasLimit`.
+- `core/state_transition.go`: `preCheck` now keeps the `params.MaxTxGas` cap
+  for frame transactions under Amsterdam
+  (`rules.IsOsaka && msg.GasLimit > params.MaxTxGas &&
+  (!rules.IsAmsterdam || msg.Frames != nil)`), returning
+  `ErrGasLimitTooHigh`. Non-frame Amsterdam transactions keep the existing
+  raised-cap behavior.
+- `core/txpool/validation.go`: the mempool now applies the same cap to
+  `types.FrameTxType` under Amsterdam; non-frame Amsterdam transactions keep
+  the raised cap.
+- Tests: added below/at/above `params.MaxTxGas` cases for frame transactions
+  with Amsterdam active (`TestFrameTxAmsterdamGasCap`), and a txpool
+  rejection case (`TestValidateTransactionFrameTxGasCapAmsterdam`).
+
+Focused tests pass:
+- `go test ./core -run 'TestFrameTx|TestEOADefaultCode' -count=1`
+- `go test ./core/txpool/... -count=1`
+- `go test ./core -run 'TestFrameTxOsakaGasCap|TestFrameTxAmsterdamGasCap' -count=1`
+- `go test ./core/txpool -run 'TestValidateTransactionEIP2681|TestValidateTransactionFrameTxGasCapAmsterdam' -count=1`
+
+`gofmt -l` and `git diff --check` are clean for the F-04 files. No commit or
+push made.

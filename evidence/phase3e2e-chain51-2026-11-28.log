@@ -1,0 +1,52 @@
+chainID=51 rpc=http://127.0.0.1:8811
+sender 0x2D20A6Cc6EC5A50375D18B43b2d7569d89777714 (key 7491bbdf3d057987170d0e337bc8336b3d41fa3d7c09c44e51c8f0d3b5185c9e)
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+funding tx 0x4b23a4d0562fc0cefbda48464f662db6f312278d667a5085a68ea3ed5a727a88
+funded sender 0x2D20A6Cc6EC5A50375D18B43b2d7569d89777714
+broadcast eth_sendRawTransaction: http://127.0.0.1:8812: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+deployed code len=22 at 0x02Ba4a342505e0Dbc3277a5adFFc08e7f06291C6 (tx 0x62372a4d6571bf0c341cd92c5a5e32ac971eb694b560fcbc92d00c7fca32ffa6)
+broadcast eth_sendRawTransaction: http://127.0.0.1:8812: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+deployed code len=22 at 0x9C6a1E2B623a7f3f2D20323942f65E92fe42A2B4 (tx 0x268a7c9f67c00c921da1586765f94b5f2a7ae8680cbd2c8a3386ebef876c8ee8)
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+deployed code len=17 at 0xC7F57501E46a51f814f2AF7b015629349037b59c (tx 0xf35db8d6a5f34127139f61303a84b4b33f3f87dcc99eea4aef8ecfb652f2168b)
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+deployed code len=19 at 0x30E8BF7015a819db9b0f3D75193E33A6940afb05 (tx 0x7199441ec123984d6ac5905d0cb85c92ffeaf8295dd679ccd607a504e206c0f9)
+funded approver 0x30E8BF7015a819db9b0f3D75193E33A6940afb05 with 0.01 XDC (at deploy)
+
+=== A: atomic batch failure/revert ===
+sender account nonce = 4
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+submitted atomic-batch frame tx 0xcbafdc2142c1f53804a8d81f1f3857ff415c3f291b620198a880ef9d33af629d
+mined in block 76 status=1 gasUsed=135558 effGP=13500000000 payer=0x2D20A6Cc6EC5A50375D18B43b2d7569d89777714
+frame 0 status=1 gasUsed=100
+frame 1 status=1 gasUsed=110932
+frame 2 status=0 gasUsed=6
+frame 3 status=2 gasUsed=0
+storerA slot0 = 0 (atomic write rolled back) OK
+storerB slot0 = 0 (skipped frame did not run) OK
+
+=== B: gas/payment accounting ===
+payer = sender 0x2D20A6Cc6EC5A50375D18B43b2d7569d89777714 OK
+sender paid exactly sum(sender txs in block) = 1830033000000000 wei OK
+
+=== C: sponsored payment ===
+sender account nonce = 5
+broadcast eth_sendRawTransaction: http://127.0.0.1:8812: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8813: rpc: already known
+broadcast eth_sendRawTransaction: http://127.0.0.1:8814: rpc: already known
+submitted sponsored frame tx 0x87270ed9b1b5aa2cf552e6d7a01cfc5814c520a1915077e9fc03f9b3fe3be99d
+mined in block 81 status=1 gasUsed=133916 effGP=13500000000 payer=0x30E8BF7015a819db9b0f3D75193E33A6940afb05
+payer = approver 0x30E8BF7015a819db9b0f3D75193E33A6940afb05 OK
+approver balance delta = 1807866000000000 wei (gas) OK
+sender paid nothing for the sponsored tx OK
+storerA slot0 = 1 (sponsored frame executed) OK
+
+PHASE3 E2E OK

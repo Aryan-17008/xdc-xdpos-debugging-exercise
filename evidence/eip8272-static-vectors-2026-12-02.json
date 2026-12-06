@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "eip": "8272",
+    "date": "2026-12-02",
+    "purpose": "Static recent-root vectors for the local EIP-8272 implementation",
+    "implementation": "params.RecentRootCode + core/types RecentRootStorageKey/RecentRootEntryHash",
+    "reproduce": "cd go-ethereum && go test ./core -run 'TestEIP8272RecentRootChain|TestRecentRootSpecVector' -count=1 -v && go test ./eth/catalyst -run 'TestEIP8272RecentRootDevnetE2E' -count=1 -v"
+  },
+  "specReferenceVector": {
+    "current_slot": 2,
+    "source_address": "0x0000000000000000000000000000000000000001",
+    "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "source_id": "0xb9382d35273c75a50631a3e84d3c75ec9266e2b18c35a627e16cdbf26a18ca85",
+    "slot": 1,
+    "root": "0x0000000000000000000000000000000000000000000000000000000000000002",
+    "entry_hash": "0x0a0d1254c851be5a133b4c9a9e300f5602fc0f43dbe65aa6a66930d4ca0a51b8",
+    "storage_key": "0x5f027aa1cbe2df279bf6518edd4b44ea5409fd800189ec35224e10ab05e574c3",
+    "validation_calldata": "0xb9382d35273c75a50631a3e84d3c75ec9266e2b18c35a627e16cdbf26a18ca8500000000000000010000000000000000000000000000000000000000000000000000000000000002"
+  },
+  "chainE2EVector": {
+    "source_address": "0x71562b71999873DB5b286dF957af199Ec94617F7",
+    "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "source_id": "0x946b4f2fd0ac92953d366160b0436bde7f13f1963b58df1b3620a9fb1dcdc0ad",
+    "write_slot": 1,
+    "verify_slot": 2,
+    "root": "0x0000000000000000000000000000000000000000000000000000000000000002",
+    "storage_key": "0xf7454a3f9d3fbad1460400cfa74228edb4c4e4804ee61c668cfe7cd4cb88d7f0",
+    "entry_hash": "0x60ec3ceb4ff198107946e65e5c6b055339f28a05b6586ad9bab3528908fdac51",
+    "result": "PASS",
+    "rejects": [
+      "wrong root (slot 1, root 0x03)",
+      "current slot (slot 2 at current slot 2)"
+    ]
+  }
+}

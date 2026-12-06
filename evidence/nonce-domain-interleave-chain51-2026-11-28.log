@@ -1,0 +1,13 @@
+chainID=51 rpc=http://127.0.0.1:8811
+sender 0xEb98cf690Aa032EFF28C6c3bD70D738D61Be4BE3 (key 3ebba1c11079602463fe946d92da1b4e5ae840026418249cd8f59927879b4beb)
+funded in block 410 tx 0x09d718c4a13e58820e85ebd9498ba48170f1d052802116da1af9c696fe8fbdcf
+legacy L1 seq=0 accountNonce=0
+legacy-L1 tx 0xc79f8e8f4c1158b10c265fb9b5cb217fcb336831b077fd76f5f2146bd6faac67 block 412 status=1 gasUsed=20830
+keyed K1 key=42 seq=0 accountNonce=1
+keyed-K1 tx 0x6794d7a544287bf63db9d2a13ff2c116c993cffbc70271d94479dd666c79266c block 414 status=1 gasUsed=130890
+after keyed tx accountNonce=1 (expected 1)
+nonce slot 0xc89f1d1626419a2120d9037bc4ec21685799bcbbd196b9a02e27d21a3f40fd9b = 0x0000000000000000000000000000000000000000000000000000000000000001
+legacy L2 seq=1 accountNonce=1
+legacy-L2 tx 0x7da9a712702df059995c99466dbfe091f2748c7f3171dc7ac9c3ff9259c649bd block 416 status=1 gasUsed=20860
+final accountNonce=2 (expected 2)
+INTERLEAVE OK

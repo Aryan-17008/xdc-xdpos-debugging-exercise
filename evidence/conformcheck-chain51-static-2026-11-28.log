@@ -1,0 +1,27 @@
+# Phase 2 conformance cross-run — 2026-11-06
+
+Independent implementation: cmd/conformcheck (hand-rolled RLP + spec wire order,
+no go-ethereum rlp/types decode on the check path). Rules: byte-identical
+canonical re-encode; independent keccak256(0x06||payload) == recorded txHash;
+receipt-semantics rules on expected outcomes; live receipt diff at depth for
+hegota-20118 vectors.
+
+## keyed-single-use-verify-sender-001
+  [PASS] independent decode ok (2 frames, 1 signatures, 1 nonceKeys)
+  [PASS] canonical re-encode byte-identical to reference payload
+  [PASS] independent keccak hash 0x74145b4c6ef61e000d3c3c57b506d30828c79d712933d83b4d7145459b6b2ef0 == recorded 0x74145b4c6ef61e000d3c3c57b506d30828c79d712933d83b4d7145459b6b2ef0
+  [PASS] receipt-semantics rules
+
+## atomic-batch-revert-001
+  [PASS] independent decode ok (4 frames, 1 signatures, 0 nonceKeys)
+  [PASS] canonical re-encode byte-identical to reference payload
+  [PASS] independent keccak hash 0x77aa400bd45a5d0bfa0ba207e7d871d6ae9504c064901245891dc755431a6f12 == recorded 0x77aa400bd45a5d0bfa0ba207e7d871d6ae9504c064901245891dc755431a6f12
+  [PASS] receipt-semantics rules
+
+## sponsored-payment-001
+  [PASS] independent decode ok (3 frames, 1 signatures, 0 nonceKeys)
+  [PASS] canonical re-encode byte-identical to reference payload
+  [PASS] independent keccak hash 0x3c907123c09fa683fbb1e4cf47c0105e33d68ade66227fe2c763cbed15fefa8c == recorded 0x3c907123c09fa683fbb1e4cf47c0105e33d68ade66227fe2c763cbed15fefa8c
+  [PASS] receipt-semantics rules
+
+Result: 3 checks-groups run across 3 vectors, 0 groups failed
